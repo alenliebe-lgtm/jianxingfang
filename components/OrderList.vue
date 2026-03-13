@@ -1,0 +1,796 @@
+<script setup>
+import { computed, onMounted, ref, watch } from 'vue'
+import {
+  confirmOrder,
+  getCustomOrders,
+  getOrders,
+  markCustomOrderDelivered,
+  payOrder,
+  shipOrder,
+  submitOrderReview,
+  updateCustomOrderStage,
+} from '../services/apiService.js'
+import { onImageError } from '../services/imageFallback.js'
+import PaymentModal from './PaymentModal.vue'
+
+const props = defineProps({
+  userRole: { type: String, default: 'consumer' },
+})
+
+const emit = defineEmits(['showNotification'])
+
+const orders = ref([])
+const loading = ref(true)
+const processingId = ref(null)
+const payingOrder = ref(null)
+const reviewOrderId = ref(null)
+const reviewRating = ref(5)
+const reviewContent = ref('')
+const expandedOrderId = ref(null)
+const selectedOrderIds = ref([])
+const batchShipping = ref(false)
+
+const filter = ref('all')
+const keyword = ref('')
+const startDate = ref('')
+const endDate = ref('')
+
+const page = ref(0)
+const size = ref(10)
+const totalPages = ref(0)
+const totalElements = ref(0)
+
+const fallbackItemImage = 'https://ui-avatars.com/api/?name=Custom&background=F3F4F6&color=6B7280'
+
+const statusMap = {
+  pending_payment: { label: '待支付', color: 'bg-red-100 text-red-600' },
+  paid: { label: '待发货', color: 'bg-yellow-100 text-yellow-700' },
+  shipped: { label: '待收货', color: 'bg-blue-100 text-blue-700' },
+  completed: { label: '已完成', color: 'bg-green-100 text-green-700' },
+  refunded: { label: '已退款', color: 'bg-gray-200 text-gray-700' },
+}
+
+const customStageLabelMap = {
+  COMMUNICATING: '沟通中',
+  PRODUCING: '制作中',
+  SHIPPED: '已发货',
+  COMPLETED: '已完成',
+}
+
+const filterTabs = [
+  { id: 'all', label: '全部' },
+  { id: 'pending_payment', label: '待支付' },
+  { id: 'paid', label: '待发货' },
+  { id: 'shipped', label: '待收货' },
+  { id: 'completed', label: '已完成' },
+  { id: 'refunded', label: '已退款' },
+]
+
+const canPrev = computed(() => page.value > 0)
+const canNext = computed(() => page.value + 1 < totalPages.value)
+const selectedShipCount = computed(() => selectedOrderIds.value.length)
+const allSelectableOnPageSelected = computed(() => {
+  const selectableIds = orders.value.filter(canSelectForShipping).map((order) => order.id)
+  return selectableIds.length > 0 && selectableIds.every((id) => selectedOrderIds.value.includes(id))
+})
+
+const getStatusInfo = (status) => statusMap[status] || { label: status, color: 'bg-gray-100 text-gray-600' }
+const isCustomOrder = (order) => order?.orderType === 'custom'
+const isStandardOrder = (order) => !isCustomOrder(order)
+const canSelectForShipping = (order) => props.userRole === 'artisan' && order?.status === 'paid'
+const isSelected = (orderId) => selectedOrderIds.value.includes(orderId)
+
+const toggleSelect = (order) => {
+  if (!canSelectForShipping(order)) return
+  if (isSelected(order.id)) {
+    selectedOrderIds.value = selectedOrderIds.value.filter((id) => id !== order.id)
+    return
+  }
+  selectedOrderIds.value = [...selectedOrderIds.value, order.id]
+}
+
+const toggleSelectAllOnPage = () => {
+  const selectableIds = orders.value.filter(canSelectForShipping).map((order) => order.id)
+  if (selectableIds.length === 0) {
+    selectedOrderIds.value = []
+    return
+  }
+  const allSelected = selectableIds.every((id) => selectedOrderIds.value.includes(id))
+  selectedOrderIds.value = allSelected ? [] : selectableIds
+}
+
+const clearSelection = () => {
+  selectedOrderIds.value = []
+}
+
+const getCustomStageLabel = (stage) => {
+  if (!stage) return '-'
+  return customStageLabelMap[stage] || stage
+}
+
+const isNumberLike = (value) => value !== null && value !== undefined && value !== '' && !Number.isNaN(Number(value))
+
+const formatDateTime = (timestamp) => {
+  if (!timestamp) return '-'
+  return new Date(timestamp).toLocaleString()
+}
+
+const displayAmount = (amount) => {
+  if (!isNumberLike(amount)) return '-'
+  return `¥${Number(amount).toFixed(2)}`
+}
+
+const itemTotalAmount = (item) => {
+  if (!isNumberLike(item?.price) || !isNumberLike(item?.quantity)) return null
+  return Number(item.price) * Number(item.quantity)
+}
+
+const buildQuery = () => {
+  const query = { status: filter.value }
+  if (keyword.value.trim()) query.keyword = keyword.value.trim()
+  if (startDate.value) query.startTime = `${startDate.value}T00:00:00`
+  if (endDate.value) query.endTime = `${endDate.value}T23:59:59`
+  return query
+}
+
+const mapCustomStageToStatus = (customOrder) => {
+  const stage = (customOrder?.stage || '').toUpperCase()
+  if (stage === 'SHIPPED') return customOrder?.deliveredAt ? 'completed' : 'shipped'
+  if (stage === 'COMPLETED') return 'completed'
+  return 'paid'
+}
+
+const parseTraceHistory = (rawTrace) => {
+  if (!Array.isArray(rawTrace)) return []
+  return rawTrace
+    .map((entry) => ({
+      time: entry?.time || entry?.latestTime || '',
+      status: entry?.status || entry?.latestStatus || '',
+    }))
+    .filter((entry) => entry.time || entry.status)
+}
+
+const buildCustomTimeline = (customOrder) => {
+  const timeline = []
+  if (customOrder.createdAt) timeline.push({ key: 'created', label: '订单创建', timestamp: customOrder.createdAt })
+  if (customOrder.confirmedAt) timeline.push({ key: 'confirmed', label: '方案确认', timestamp: customOrder.confirmedAt })
+  if (customOrder.producingStartedAt) timeline.push({ key: 'producing', label: '开始制作', timestamp: customOrder.producingStartedAt })
+  if (customOrder.shippedAt) timeline.push({ key: 'shipped', label: '已发货', timestamp: customOrder.shippedAt })
+  if (customOrder.deliveredAt) timeline.push({ key: 'delivered', label: '确认收货', timestamp: customOrder.deliveredAt })
+  if (customOrder.completedAt) timeline.push({ key: 'completed', label: '订单完成', timestamp: customOrder.completedAt })
+  return timeline.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0))
+}
+
+const normalizeTimelineLabel = (label) => {
+  if (!label) return label
+  const normalized = label.toLowerCase()
+  if (normalized.includes('order created')) return '订单创建'
+  if (normalized.includes('payment completed')) return '支付完成'
+  if (normalized.includes('order shipped')) return '商家发货'
+  if (normalized.includes('order completed')) return '订单完成'
+  if (normalized.includes('order refunded')) return '订单退款'
+  if (normalized.includes('review submitted')) return '提交评价'
+  return label
+}
+
+const normalizeCustomOrder = (customOrder) => {
+  const traceHistory = parseTraceHistory(customOrder?.logistics?.rawTrace)
+  const fallbackHistory = customOrder?.logistics?.latestStatus
+    ? [{
+      time: customOrder?.logistics?.latestTime ? formatDateTime(customOrder.logistics.latestTime) : '-',
+      status: customOrder.logistics.latestStatus,
+    }]
+    : []
+
+  const title = customOrder?.requirementTitle
+    || customOrder?.requirementDescription
+    || `定制需求订单 #${customOrder.requirementId}`
+
+  const estimatedAmount = customOrder?.quotedPrice ?? customOrder?.budgetMax ?? customOrder?.budgetMin ?? null
+
+  return {
+    id: `custom-${customOrder.id}`,
+    sourceId: customOrder.id,
+    orderType: 'custom',
+    orderNo: `CUST-${customOrder.id}`,
+    createdAt: customOrder.createdAt || Date.now(),
+    items: [
+      {
+        productId: customOrder.requirementId,
+        name: title,
+        price: estimatedAmount,
+        quantity: estimatedAmount ? 1 : null,
+        image: fallbackItemImage,
+      },
+    ],
+    totalAmount: estimatedAmount,
+    status: mapCustomStageToStatus(customOrder),
+    paymentMethod: '定制协商',
+    shippedAt: customOrder.shippedAt || null,
+    completedAt: customOrder.completedAt || customOrder.deliveredAt || null,
+    logistics: customOrder.logistics
+      ? {
+        company: customOrder.logistics.company,
+        trackingNo: customOrder.logistics.trackingNo,
+        history: traceHistory.length > 0 ? traceHistory : fallbackHistory,
+      }
+      : null,
+    review: null,
+    timeline: buildCustomTimeline(customOrder),
+    customStage: customOrder.stage || null,
+    customSubStatus: customOrder.subStatus || null,
+    buyer: customOrder.buyerName
+      ? {
+        id: customOrder.buyerId,
+        name: customOrder.buyerName,
+        mobileMasked: customOrder.buyerMobileMasked || '',
+      }
+      : null,
+    artisan: customOrder.artisanName
+      ? {
+        id: customOrder.artisanId,
+        name: customOrder.artisanName,
+      }
+      : null,
+  }
+}
+
+const matchesCustomOrderFilters = (order) => {
+  if (filter.value !== 'all' && order.status !== filter.value) return false
+
+  const search = keyword.value.trim().toLowerCase()
+  if (search) {
+    const orderNoMatched = (order.orderNo || '').toLowerCase().includes(search)
+    const itemMatched = (order.items || []).some((item) => (item.name || '').toLowerCase().includes(search))
+    const buyerMatched = (order.buyer?.name || '').toLowerCase().includes(search)
+    const artisanMatched = (order.artisan?.name || '').toLowerCase().includes(search)
+    if (!orderNoMatched && !itemMatched && !buyerMatched && !artisanMatched) return false
+  }
+
+  if (startDate.value) {
+    const startTimestamp = new Date(`${startDate.value}T00:00:00`).getTime()
+    if ((order.createdAt || 0) < startTimestamp) return false
+  }
+
+  if (endDate.value) {
+    const endTimestamp = new Date(`${endDate.value}T23:59:59`).getTime()
+    if ((order.createdAt || 0) > endTimestamp) return false
+  }
+
+  return true
+}
+
+const toTimeline = (order) => {
+  if (order.timeline && order.timeline.length > 0) {
+    return [...order.timeline]
+      .map((node) => ({ ...node, label: normalizeTimelineLabel(node.label) }))
+      .sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0))
+  }
+
+  const fallback = []
+  if (order.createdAt) fallback.push({ key: 'created', label: '订单创建', timestamp: order.createdAt })
+  if (order.paymentTime) fallback.push({ key: 'paid', label: '支付完成', timestamp: order.paymentTime })
+  if (order.shippedAt) fallback.push({ key: 'shipped', label: '商家发货', timestamp: order.shippedAt })
+  if (order.completedAt) fallback.push({ key: 'completed', label: '订单完成', timestamp: order.completedAt })
+  if (order.refundedAt) fallback.push({ key: 'refunded', label: '订单退款', timestamp: order.refundedAt })
+  if (order.review?.timestamp) fallback.push({ key: 'reviewed', label: '提交评价', timestamp: order.review.timestamp })
+  return fallback
+}
+
+const loadOrders = async () => {
+  loading.value = true
+  try {
+    const [standardResult, customResult] = await Promise.all([
+      getOrders({ ...buildQuery(), page: 0, size: 200 }),
+      getCustomOrders(),
+    ])
+
+    const standardOrders = (standardResult?.content || []).map((order) => ({
+      ...order,
+      orderType: 'standard',
+      sourceId: order.id,
+    }))
+
+    const customOrders = (customResult || [])
+      .map(normalizeCustomOrder)
+      .filter(matchesCustomOrderFilters)
+
+    const merged = [...standardOrders, ...customOrders]
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+
+    totalElements.value = merged.length
+    totalPages.value = merged.length === 0 ? 0 : Math.ceil(merged.length / size.value)
+
+    const maxPage = Math.max(totalPages.value - 1, 0)
+    if (page.value > maxPage) page.value = maxPage
+
+    const startIndex = page.value * size.value
+    const endIndex = startIndex + size.value
+    orders.value = merged.slice(startIndex, endIndex)
+    clearSelection()
+  } catch (error) {
+    console.error('获取订单列表失败', error)
+    orders.value = []
+    totalPages.value = 0
+    totalElements.value = 0
+    emit('showNotification', error.message || '获取订单失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+const handleSearch = async () => {
+  page.value = 0
+  await loadOrders()
+}
+
+const clearSearch = async () => {
+  keyword.value = ''
+  startDate.value = ''
+  endDate.value = ''
+  page.value = 0
+  await loadOrders()
+}
+
+const toggleExpanded = (orderId) => {
+  expandedOrderId.value = expandedOrderId.value === orderId ? null : orderId
+}
+
+const handlePay = (orderId, amount) => {
+  payingOrder.value = { id: orderId, amount }
+}
+
+const handlePayConfirm = async (orderId, paymentMethod) => {
+  try {
+    await payOrder(orderId, paymentMethod)
+    payingOrder.value = null
+    emit('showNotification', '支付成功，等待商家发货')
+    await loadOrders()
+  } catch (error) {
+    console.error('支付失败', error)
+    emit('showNotification', error.message || '支付失败')
+  }
+}
+
+const shipOneOrder = async (order) => {
+  if (isCustomOrder(order)) {
+    await updateCustomOrderStage(order.sourceId, 'SHIPPED')
+    return
+  }
+  await shipOrder(order.sourceId)
+}
+
+const handleShip = async (order) => {
+  if (!window.confirm('确认发货该订单？将自动生成物流单号。')) return
+  processingId.value = order.id
+  try {
+    await shipOneOrder(order)
+    selectedOrderIds.value = selectedOrderIds.value.filter((id) => id !== order.id)
+    emit('showNotification', '发货成功，物流已更新')
+    await loadOrders()
+  } catch (error) {
+    console.error('发货失败', error)
+    emit('showNotification', error.message || '发货失败')
+  } finally {
+    processingId.value = null
+  }
+}
+
+/*
+const handleBatchShip = async () => {
+  if (batchShipping.value) return
+  const targetOrders = orders.value.filter((order) => isSelected(order.id) && canSelectForShipping(order))
+  if (targetOrders.length === 0) {
+    emit('showNotification', '请先选择待发货订单')
+    return
+  }
+  if (!window.confirm(`确认发货已选择的 ${targetOrders.length} 个订单吗？`)) return
+
+  batchShipping.value = true
+  let success = 0
+  let failed = 0
+  try {
+    for (const order of targetOrders) {
+      processingId.value = order.id
+      try {
+        await shipOneOrder(order)
+        success += 1
+      } catch (error) {
+        failed += 1
+        console.error('批量发货失败', order.id, error)
+      }
+    }
+    await loadOrders()
+    if (failed > 0) {
+      emit('showNotification', `批量发货完成：成功 ${success}，失败 ${failed}`)
+    } else {
+      emit('showNotification', `已发货 ${success} 个订单`)
+    }
+  } finally {
+    processingId.value = null
+    batchShipping.value = false
+  }
+}
+*/
+
+const handleBatchShip = async () => {
+  if (batchShipping.value) return
+  const targetOrders = orders.value.filter((order) => isSelected(order.id) && canSelectForShipping(order))
+  if (targetOrders.length === 0) {
+    emit('showNotification', 'Please select paid orders first')
+    return
+  }
+  if (!window.confirm(`Ship ${targetOrders.length} selected orders?`)) return
+
+  batchShipping.value = true
+  let success = 0
+  let failed = 0
+  try {
+    for (const order of targetOrders) {
+      processingId.value = order.id
+      try {
+        await shipOneOrder(order)
+        success += 1
+      } catch (error) {
+        failed += 1
+        console.error('Batch shipping failed', order.id, error)
+      }
+    }
+    await loadOrders()
+    if (failed > 0) {
+      emit('showNotification', `Batch shipping done: success ${success}, failed ${failed}`)
+    } else {
+      emit('showNotification', `Shipped ${success} orders`)
+    }
+  } finally {
+    processingId.value = null
+    batchShipping.value = false
+  }
+}
+
+const handleConfirm = async (order) => {
+  if (!window.confirm('确认已收到货物？')) return
+  processingId.value = order.id
+  try {
+    if (isCustomOrder(order)) {
+      await markCustomOrderDelivered(order.sourceId)
+    } else {
+      await confirmOrder(order.sourceId)
+    }
+    emit('showNotification', '确认收货成功')
+    await loadOrders()
+  } catch (error) {
+    console.error('确认收货失败', error)
+    emit('showNotification', error.message || '确认收货失败')
+  } finally {
+    processingId.value = null
+  }
+}
+
+const handleSubmitReview = async () => {
+  if (!reviewOrderId.value) return
+  try {
+    await submitOrderReview(reviewOrderId.value, {
+      rating: reviewRating.value,
+      content: reviewContent.value,
+    })
+    reviewOrderId.value = null
+    reviewRating.value = 5
+    reviewContent.value = ''
+    emit('showNotification', '评价已提交')
+    await loadOrders()
+  } catch (error) {
+    console.error('提交评价失败', error)
+    emit('showNotification', error.message || '评价提交失败')
+  }
+}
+
+const goPrev = async () => {
+  if (!canPrev.value) return
+  page.value -= 1
+  await loadOrders()
+}
+
+const goNext = async () => {
+  if (!canNext.value) return
+  page.value += 1
+  await loadOrders()
+}
+
+watch(filter, async () => {
+  page.value = 0
+  await loadOrders()
+})
+
+watch(() => props.userRole, async () => {
+  page.value = 0
+  await loadOrders()
+})
+
+onMounted(async () => {
+  await loadOrders()
+})
+</script>
+
+<template>
+  <div class="space-y-6 animate-fade-in">
+    <div class="flex justify-between items-center">
+      <h2 class="text-2xl font-serif font-bold text-gray-800">
+        {{ userRole === 'artisan' ? '店铺订单管理' : '我的订单' }}
+      </h2>
+      <div class="text-sm text-gray-500">共 {{ totalElements }} 条</div>
+    </div>
+
+    <div class="bg-white border border-gray-200 rounded-xl p-4">
+      <div class="grid grid-cols-1 md:grid-cols-4 gap-3">
+        <input
+          v-model="keyword"
+          @keydown.enter="handleSearch"
+          type="text"
+          placeholder="搜索订单号 / 商品名 / 买家 / 定制订单"
+          class="md:col-span-2 border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-artisan-500 outline-none"
+        />
+        <input
+          v-model="startDate"
+          type="date"
+          class="border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-artisan-500 outline-none"
+        />
+        <input
+          v-model="endDate"
+          type="date"
+          class="border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-artisan-500 outline-none"
+        />
+      </div>
+      <div class="flex gap-2 mt-3">
+        <button @click="handleSearch" class="px-4 py-2 text-sm bg-artisan-500 text-white rounded-lg hover:bg-artisan-600">查询</button>
+        <button @click="clearSearch" class="px-4 py-2 text-sm border border-gray-300 text-gray-600 rounded-lg hover:bg-gray-50">重置</button>
+      </div>
+    </div>
+
+    <div class="flex space-x-1 bg-white p-1 rounded-lg border border-gray-200 overflow-x-auto">
+      <button
+        v-for="tab in filterTabs"
+        :key="tab.id"
+        @click="filter = tab.id"
+        :class="['px-4 py-2 rounded-md text-sm font-medium transition-colors whitespace-nowrap', filter === tab.id ? 'bg-artisan-500 text-white shadow-sm' : 'text-gray-600 hover:bg-gray-50']"
+      >
+        {{ tab.label }}
+      </button>
+    </div>
+
+    <div v-if="userRole === 'artisan'" class="bg-white border border-gray-200 rounded-xl p-3 flex items-center justify-between gap-3">
+      <label class="inline-flex items-center gap-2 text-sm text-gray-600">
+        <input
+          type="checkbox"
+          :checked="allSelectableOnPageSelected"
+          @change="toggleSelectAllOnPage"
+          class="w-4 h-4 rounded border-gray-300 text-artisan-500 focus:ring-artisan-500"
+        />
+        全选本页待发货
+      </label>
+      <button
+        @click="handleBatchShip"
+        :disabled="selectedShipCount === 0 || batchShipping"
+        class="px-4 py-2 text-sm bg-artisan-500 text-white rounded-lg hover:bg-artisan-600 disabled:opacity-50 disabled:cursor-not-allowed"
+      >
+        {{ batchShipping ? '发货中...' : `发货所选(${selectedShipCount})` }}
+      </button>
+    </div>
+
+    <div v-if="loading" class="p-12 text-center text-gray-400">加载订单中...</div>
+    <div v-else-if="orders.length === 0" class="bg-white rounded-xl p-12 text-center text-gray-500 border border-gray-100 shadow-sm">
+      没有找到相关订单
+    </div>
+
+    <div v-else class="space-y-4">
+      <div v-for="order in orders" :key="order.id" class="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
+        <div class="px-6 py-3 bg-gray-50 border-b border-gray-100 flex justify-between items-center text-xs text-gray-500">
+          <div class="flex items-center gap-3">
+            <span>{{ formatDateTime(order.createdAt) }}</span>
+            <span>订单号 {{ order.orderNo || order.id }}</span>
+            <span v-if="isCustomOrder(order)" class="px-2 py-0.5 rounded bg-blue-100 text-blue-700">定制</span>
+            <button
+              v-if="false && userRole === 'artisan' && isCustomOrder(order) && order.status === 'paid'"
+              @click="handleShip(order)"
+              :disabled="processingId === order.id || batchShipping"
+              class="px-4 py-2 bg-artisan-500 text-white text-sm rounded hover:bg-artisan-600 disabled:opacity-50"
+            >
+              {{ processingId === order.id ? '处理中...' : '立即发货' }}
+            </button>
+
+            <span
+              v-if="isCustomOrder(order) && order.customStage"
+              class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-700"
+            >
+              {{ getCustomStageLabel(order.customStage) }}
+            </span>
+          </div>
+          <div class="flex items-center gap-3">
+            <label v-if="canSelectForShipping(order)" class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                :checked="isSelected(order.id)"
+                @change="toggleSelect(order)"
+                class="w-4 h-4 rounded border-gray-300 text-artisan-500 focus:ring-artisan-500"
+              />
+              <span class="text-xs text-gray-600">选择发货</span>
+            </label>
+            <span :class="['px-3 py-1 rounded-full text-xs font-bold', getStatusInfo(order.status).color]">{{ getStatusInfo(order.status).label }}</span>
+          </div>
+        </div>
+
+        <div class="p-6">
+          <div v-for="(item, idx) in (order.items || [])" :key="idx" class="flex items-center mb-4 last:mb-0">
+            <img :src="item.image || fallbackItemImage" @error="(event) => onImageError(event, fallbackItemImage)" class="w-16 h-16 rounded object-cover border border-gray-100 mr-4" :alt="item.name" />
+            <div class="flex-1">
+              <h4 class="font-bold text-gray-800 text-sm">{{ item.name }}</h4>
+              <p class="text-xs text-gray-500">数量: {{ item.quantity || '-' }}</p>
+            </div>
+            <div class="text-sm font-medium">{{ displayAmount(itemTotalAmount(item)) }}</div>
+          </div>
+        </div>
+
+        <div class="px-6 py-4 border-t border-gray-100 flex flex-wrap justify-between items-center gap-3">
+          <div class="text-sm">
+            {{ userRole === 'artisan' ? '订单金额:' : '实付:' }}
+            <span class="text-lg font-bold text-artisan-600">{{ displayAmount(order.totalAmount) }}</span>
+          </div>
+          <div class="flex flex-wrap gap-2 items-center">
+            <button
+              @click="toggleExpanded(order.id)"
+              class="px-3 py-2 text-sm border border-gray-300 text-gray-600 rounded hover:bg-gray-50"
+            >
+              {{ expandedOrderId === order.id ? '收起详情' : '查看详情' }}
+            </button>
+
+            <button
+              v-if="userRole === 'consumer' && isStandardOrder(order) && order.status === 'pending_payment'"
+              @click="handlePay(order.sourceId, Number(order.totalAmount || 0))"
+              class="px-4 py-2 bg-artisan-500 text-white text-sm rounded hover:bg-artisan-600"
+            >
+              立即支付
+            </button>
+
+            <button
+              v-if="userRole === 'consumer' && order.status === 'shipped'"
+              @click="handleConfirm(order)"
+              :disabled="processingId === order.id || batchShipping"
+              class="px-4 py-2 bg-gray-800 text-white text-sm rounded hover:bg-gray-900 disabled:opacity-50"
+            >
+              {{ processingId === order.id ? '处理中...' : '确认收货' }}
+            </button>
+
+            <button
+              v-if="userRole === 'consumer' && isStandardOrder(order) && order.status === 'completed' && !order.review"
+              @click="reviewOrderId = order.sourceId"
+              class="px-4 py-2 border border-artisan-500 text-artisan-600 text-sm rounded hover:bg-artisan-50"
+            >
+              评价商品
+            </button>
+
+            <button
+              v-if="userRole === 'artisan' && isStandardOrder(order) && order.status === 'paid'"
+              @click="handleShip(order)"
+              :disabled="processingId === order.id"
+              class="px-4 py-2 bg-artisan-500 text-white text-sm rounded hover:bg-artisan-600 disabled:opacity-50"
+            >
+              {{ processingId === order.id ? '处理中...' : '立即发货' }}
+            </button>
+
+            <span
+              v-if="false && userRole === 'artisan' && isCustomOrder(order) && order.status === 'paid'"
+              class="px-4 py-2 border border-gray-200 text-gray-400 text-sm rounded"
+            >
+              定制单请在“定制管理”处理
+            </span>
+
+            <button
+              v-if="userRole === 'artisan' && isCustomOrder(order) && order.status === 'paid'"
+              @click="handleShip(order)"
+              :disabled="processingId === order.id"
+              class="px-4 py-2 bg-artisan-500 text-white text-sm rounded hover:bg-artisan-600 disabled:opacity-50"
+            >
+              {{ processingId === order.id ? '处理中...' : '立即发货' }}
+            </button>
+
+            <span v-if="userRole === 'artisan' && order.status === 'shipped'" class="px-4 py-2 border border-gray-200 text-gray-400 text-sm rounded">
+              已发货
+            </span>
+          </div>
+        </div>
+
+        <div v-if="expandedOrderId === order.id" class="px-6 pb-6 pt-2 border-t border-dashed border-gray-200 bg-gray-50/60">
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div class="bg-white border border-gray-100 rounded-lg p-4">
+              <h4 class="font-semibold text-gray-800 mb-3">订单信息</h4>
+              <div class="text-sm text-gray-600 space-y-1">
+                <div v-if="userRole !== 'artisan' && order.artisan">匠人：{{ order.artisan.name }}</div>
+                <div>订单号：{{ order.orderNo || order.id }}</div>
+                <div>订单类型：{{ isCustomOrder(order) ? '定制订单' : '商城订单' }}</div>
+                <div>状态：{{ getStatusInfo(order.status).label }}</div>
+                <div>创建时间：{{ formatDateTime(order.createdAt) }}</div>
+                <div>支付方式：{{ order.paymentMethod || '-' }}</div>
+                <div v-if="isCustomOrder(order) && order.customStage">定制阶段：{{ getCustomStageLabel(order.customStage) }}</div>
+                <div v-if="isCustomOrder(order) && order.customSubStatus">子状态：{{ order.customSubStatus }}</div>
+                <div v-if="userRole === 'artisan' && order.buyer">买家：{{ order.buyer.name }}（{{ order.buyer.mobileMasked || '-' }}）</div>
+              </div>
+            </div>
+
+            <div class="bg-white border border-gray-100 rounded-lg p-4">
+              <h4 class="font-semibold text-gray-800 mb-3">物流信息</h4>
+              <div class="text-sm text-gray-600 space-y-1">
+                <div>物流公司：{{ order.logistics?.company || '-' }}</div>
+                <div>运单号：{{ order.logistics?.trackingNo || '-' }}</div>
+                <div v-if="order.logistics?.history?.[0]">最新状态：{{ order.logistics.history[0].status }}（{{ order.logistics.history[0].time }}）</div>
+              </div>
+            </div>
+
+            <div class="bg-white border border-gray-100 rounded-lg p-4 lg:col-span-2">
+              <h4 class="font-semibold text-gray-800 mb-3">订单时间线</h4>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-2 text-sm text-gray-600">
+                <div
+                  v-for="node in toTimeline(order)"
+                  :key="`${order.id}-${node.key}`"
+                  class="flex justify-between border border-gray-100 rounded px-3 py-2 bg-gray-50"
+                >
+                  <span>{{ node.label }}</span>
+                  <span>{{ formatDateTime(node.timestamp) }}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="bg-white border border-gray-100 rounded-lg p-4 lg:col-span-2" v-if="order.review">
+              <h4 class="font-semibold text-gray-800 mb-3">买家评价</h4>
+              <div class="text-sm text-gray-700">
+                <div class="mb-1">评分：{{ order.review.rating }}/5</div>
+                <div class="mb-1">内容：{{ order.review.content }}</div>
+                <div class="text-gray-500">时间：{{ formatDateTime(order.review.timestamp) }}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="flex justify-end items-center gap-2" v-if="totalPages > 1">
+      <button @click="goPrev" :disabled="!canPrev" class="px-3 py-1.5 text-sm border border-gray-300 rounded disabled:opacity-40 hover:bg-gray-50">上一页</button>
+      <span class="text-sm text-gray-600">第 {{ page + 1 }} / {{ totalPages }} 页</span>
+      <button @click="goNext" :disabled="!canNext" class="px-3 py-1.5 text-sm border border-gray-300 rounded disabled:opacity-40 hover:bg-gray-50">下一页</button>
+    </div>
+
+    <div v-if="reviewOrderId && userRole === 'consumer'" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+      <div class="bg-white rounded-xl shadow-xl w-full max-w-md p-6 animate-fade-in-up">
+        <h3 class="text-xl font-bold mb-4">评价订单</h3>
+        <div class="mb-4">
+          <label class="block text-sm font-medium text-gray-700 mb-2">评分</label>
+          <div class="flex space-x-2">
+            <button
+              v-for="star in 5"
+              :key="star"
+              @click="reviewRating = star"
+              :class="['text-2xl', star <= reviewRating ? 'text-yellow-400' : 'text-gray-300']"
+            >
+              ★
+            </button>
+          </div>
+        </div>
+        <div class="mb-6">
+          <label class="block text-sm font-medium text-gray-700 mb-2">评价内容</label>
+          <textarea :rows="4" class="w-full border border-gray-300 rounded-lg p-3 text-sm focus:ring-2 focus:ring-artisan-500 outline-none" placeholder="分享你的购物体验..." v-model="reviewContent"></textarea>
+        </div>
+        <div class="flex justify-end space-x-3">
+          <button @click="reviewOrderId = null" class="px-4 py-2 text-gray-500 hover:bg-gray-100 rounded">取消</button>
+          <button @click="handleSubmitReview" class="px-4 py-2 bg-artisan-500 text-white rounded hover:bg-artisan-600">提交评价</button>
+        </div>
+      </div>
+    </div>
+
+    <PaymentModal
+      v-if="payingOrder"
+      :orderId="payingOrder.id"
+      :totalAmount="payingOrder.amount"
+      @pay="handlePayConfirm"
+      @close="payingOrder = null"
+    />
+  </div>
+</template>

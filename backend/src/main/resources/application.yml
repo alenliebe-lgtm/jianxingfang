@@ -32,6 +32,15 @@ spring:
     serialization:
       write-dates-as-timestamps: false
 
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:guest}
+    password: ${RABBITMQ_PASSWORD:guest}
+    listener:
+      simple:
+        acknowledge-mode: auto
+
   # Spring AI 配置（替换为您的实际 API Key）
   ai:
     openai:
@@ -57,3 +66,12 @@ logging:
   level:
     com.craftsman: DEBUG
     org.springframework.security: DEBUG
+
+app:
+  mq:
+    enabled: ${MQ_ENABLED:false}
+    exchange: ${MQ_EXCHANGE:craftsman.events.exchange}
+    order-routing-key: ${MQ_ORDER_ROUTING_KEY:order.status.changed}
+    custom-order-routing-key: ${MQ_CUSTOM_ORDER_ROUTING_KEY:custom.order.stage.changed}
+    order-queue: ${MQ_ORDER_QUEUE:craftsman.order.events.queue}
+    custom-order-queue: ${MQ_CUSTOM_ORDER_QUEUE:craftsman.custom.order.events.queue}

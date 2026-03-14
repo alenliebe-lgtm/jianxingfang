@@ -7,6 +7,7 @@ import com.craftsman.entity.CustomProductionLog;
 import com.craftsman.entity.CustomRequirement;
 import com.craftsman.entity.DesignProposal;
 import com.craftsman.entity.User;
+import com.craftsman.mq.OrderEventPublisher;
 import com.craftsman.repository.CustomCommunicationLogRepository;
 import com.craftsman.repository.CustomLogisticsRepository;
 import com.craftsman.repository.CustomOrderRepository;
@@ -37,6 +38,7 @@ public class CustomOrderService {
     private final CustomLogisticsRepository logisticsRepository;
     private final UserRepository userRepository;
     private final ObjectMapper objectMapper;
+    private final OrderEventPublisher orderEventPublisher;
 
     @Transactional
     public CustomOrderDTO createOrder(Long operatorId, String role, Map<String, Object> data) {
@@ -93,6 +95,7 @@ public class CustomOrderService {
                 .build();
 
         order = orderRepository.save(order);
+        orderEventPublisher.publishCustomOrderEvent("CUSTOM_ORDER_CREATED", order, null, operatorId, role);
 
         if (assignedArtisanId == null) {
             requirement.setAssignedArtisanId(artisanId);
@@ -202,7 +205,9 @@ public class CustomOrderService {
 
         order = orderRepository.save(order);
         syncRequirementStatus(order);
-        return toDTO(order, logisticsRepository.findByOrderId(orderId).orElse(null));
+        CustomLogistics logistics = logisticsRepository.findByOrderId(orderId).orElse(null);
+        orderEventPublisher.publishCustomOrderEvent("CUSTOM_ORDER_STAGE_CHANGED", order, logistics, operatorId, role);
+        return toDTO(order, logistics);
     }
 
     @Transactional
@@ -249,7 +254,9 @@ public class CustomOrderService {
         int days = afterSaleDays != null && afterSaleDays > 0 ? afterSaleDays : 7;
         order.setAfterSaleUntil(LocalDateTime.now().plusDays(days));
         order = orderRepository.save(order);
-        return toDTO(order, logisticsRepository.findByOrderId(orderId).orElse(null));
+        CustomLogistics logistics = logisticsRepository.findByOrderId(orderId).orElse(null);
+        orderEventPublisher.publishCustomOrderEvent("CUSTOM_ORDER_DELIVERED", order, logistics, operatorId, role);
+        return toDTO(order, logistics);
     }
 
     @Transactional
@@ -262,7 +269,9 @@ public class CustomOrderService {
         }
         order = orderRepository.save(order);
         syncRequirementStatus(order);
-        return toDTO(order, logisticsRepository.findByOrderId(orderId).orElse(null));
+        CustomLogistics logistics = logisticsRepository.findByOrderId(orderId).orElse(null);
+        orderEventPublisher.publishCustomOrderEvent("CUSTOM_ORDER_COMPLETED", order, logistics, operatorId, role);
+        return toDTO(order, logistics);
     }
 
     @Transactional
@@ -387,6 +396,7 @@ public class CustomOrderService {
         }
 
         logistics = logisticsRepository.save(logistics);
+        orderEventPublisher.publishCustomOrderEvent("CUSTOM_ORDER_LOGISTICS_UPDATED", order, logistics, operatorId, role);
         return toLogisticsDTO(logistics);
     }
 

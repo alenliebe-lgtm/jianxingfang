@@ -5,6 +5,7 @@ import com.craftsman.entity.Order;
 import com.craftsman.entity.OrderItem;
 import com.craftsman.entity.Product;
 import com.craftsman.entity.User;
+import com.craftsman.mq.OrderEventPublisher;
 import com.craftsman.repository.CartItemRepository;
 import com.craftsman.repository.OrderItemRepository;
 import com.craftsman.repository.OrderRepository;
@@ -46,6 +47,7 @@ public class OrderService {
     private final ProductRepository productRepository;
     private final UserRepository userRepository;
     private final ObjectMapper objectMapper;
+    private final OrderEventPublisher orderEventPublisher;
 
     @Transactional
     public List<OrderDTO> createOrder(Long userId) {
@@ -106,6 +108,7 @@ public class OrderService {
                     .toList();
 
             orderItemRepository.saveAll(orderItems);
+            orderEventPublisher.publishMallOrderEvent("ORDER_CREATED", order, userId, "consumer");
             createdOrders.add(toOrderDTO(order, orderItems, buyer, artisanItems.isEmpty()
                     ? null
                     : userRepository.findById(artisanItems.get(0).product().getArtisanId()).orElse(null)));
@@ -208,6 +211,7 @@ public class OrderService {
         order.setPaymentMethod(paymentMethod);
         order.setPaymentTime(LocalDateTime.now());
         orderRepository.save(order);
+        orderEventPublisher.publishMallOrderEvent("ORDER_PAID", order, userId, role);
     }
 
     @Transactional
@@ -229,6 +233,7 @@ public class OrderService {
         order.setTrackingNo("SF" + System.currentTimeMillis());
         order.setShippedAt(LocalDateTime.now());
         orderRepository.save(order);
+        orderEventPublisher.publishMallOrderEvent("ORDER_SHIPPED", order, userId, role);
     }
 
     @Transactional
@@ -248,6 +253,7 @@ public class OrderService {
         order.setStatus(Order.STATUS_COMPLETED);
         order.setCompletedAt(LocalDateTime.now());
         orderRepository.save(order);
+        orderEventPublisher.publishMallOrderEvent("ORDER_COMPLETED", order, userId, role);
     }
 
     @Transactional
@@ -264,6 +270,7 @@ public class OrderService {
         order.setStatus(Order.STATUS_REFUNDED);
         order.setRefundedAt(LocalDateTime.now());
         orderRepository.save(order);
+        orderEventPublisher.publishMallOrderEvent("ORDER_REFUNDED", order, null, role);
     }
 
     @Transactional
@@ -296,6 +303,7 @@ public class OrderService {
         order.setReviewContent(reviewContent);
         order.setReviewedAt(LocalDateTime.now());
         orderRepository.save(order);
+        orderEventPublisher.publishMallOrderEvent("ORDER_REVIEWED", order, userId, role);
 
         List<OrderItem> items = orderItemRepository.findByOrderId(order.getId());
         User buyer = userRepository.findById(order.getUserId()).orElse(null);

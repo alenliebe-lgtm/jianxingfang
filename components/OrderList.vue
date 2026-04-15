@@ -79,7 +79,24 @@ const allSelectableOnPageSelected = computed(() => {
 const getStatusInfo = (status) => statusMap[status] || { label: status, color: 'bg-gray-100 text-gray-600' }
 const isCustomOrder = (order) => order?.orderType === 'custom'
 const isStandardOrder = (order) => !isCustomOrder(order)
-const canSelectForShipping = (order) => props.userRole === 'artisan' && order?.status === 'paid'
+const canSelectForShipping = (order) => {
+  if (props.userRole !== 'artisan' || order?.status !== 'paid') {
+    return false
+  }
+  
+  // 安全保守策略：如果订单数据中没有明确的商品匠人信息，
+  // 则不允许发货，防止用户身份转换后操作错误订单
+  if (order.items && order.items.length > 0) {
+    // 检查是否所有商品都有artisanId属性
+    const hasArtisanInfo = order.items.every(item => item.artisanId !== undefined);
+    if (!hasArtisanInfo) return false;
+    
+    // 确保所有商品属于同一个匠人（防止混合订单）
+    const firstArtisanId = order.items[0].artisanId;
+    return order.items.every(item => item.artisanId === firstArtisanId);
+  }
+  return false
+}
 const isSelected = (orderId) => selectedOrderIds.value.includes(orderId)
 
 const toggleSelect = (order) => {

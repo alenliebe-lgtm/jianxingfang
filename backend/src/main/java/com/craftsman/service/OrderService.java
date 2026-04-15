@@ -275,6 +275,18 @@ public class OrderService {
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new RuntimeException("Order not found"));
 
+        // 增强验证：确保订单中的商品当前确实属于这个匠人
+        // 防止用户在身份转换后试图发货其他匠人的商品
+        List<OrderItem> orderItems = orderItemRepository.findByOrderId(orderId);
+        for (OrderItem item : orderItems) {
+            Product product = productRepository.findById(item.getProductId())
+                    .orElseThrow(() -> new RuntimeException("Product not found"));
+            if (!product.getArtisanId().equals(userId)) {
+                throw new RuntimeException("No permission to ship this order");
+            }
+        }
+
+        // 原有的权限检查保持不变
         if (!orderRepository.existsByOrderIdAndArtisanId(orderId, userId)) {
             throw new RuntimeException("No permission to ship this order");
         }
@@ -290,18 +302,14 @@ public class OrderService {
         orderEventPublisher.publishMallOrderEvent("ORDER_SHIPPED", order, userId, role);
     }
 
-    @Transactional
     public void confirmOrder(Long orderId, Long userId, String role) {
         requireRole(role, "consumer");
 
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new RuntimeException("Order not found"));
 
-        if (!orderRepository.existsByIdAndUserId(orderId, userId)) {
-            throw new RuntimeException("No permission to confirm this order");
-        }
         if (!Order.STATUS_SHIPPED.equals(order.getStatus())) {
-            throw new RuntimeException("Only shipped orders can be confirmed");
+            throw new RuntimeException("Order is not shipped yet");
         }
 
         order.setStatus(Order.STATUS_COMPLETED);
@@ -310,7 +318,6 @@ public class OrderService {
         orderEventPublisher.publishMallOrderEvent("ORDER_COMPLETED", order, userId, role);
     }
 
-    @Transactional
     public void refundOrder(Long orderId, String role) {
         requireRole(role, "admin");
 

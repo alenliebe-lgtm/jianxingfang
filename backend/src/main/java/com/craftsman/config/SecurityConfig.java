@@ -52,6 +52,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/products/my").hasRole("ARTISAN")
                         // 商品列表和详情(公开)
                         .requestMatchers(HttpMethod.GET, "/api/products/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/uploads/**").permitAll()
                         // 热门匠人列表(公开)
                         .requestMatchers(HttpMethod.GET, "/api/users/artisans/popular").permitAll()
                         // 社区动态(公开)
@@ -78,6 +79,11 @@ public class SecurityConfig {
                         .hasRole("CONSUMER")
                         .requestMatchers(HttpMethod.PUT, "/api/custom/proposals/*/reject")
                         .hasRole("CONSUMER")
+                        // 匠人接受/拒绝需求邀请
+                        .requestMatchers(HttpMethod.PUT, "/api/custom/requests/*/accept-invitation")
+                        .hasRole("ARTISAN")
+                        .requestMatchers(HttpMethod.PUT, "/api/custom/requests/*/reject-invitation")
+                        .hasRole("ARTISAN")
                         // 聊天消息(消费者和匠人)
                         .requestMatchers("/api/chat/**").hasAnyRole("CONSUMER", "ARTISAN")
 
@@ -89,6 +95,8 @@ public class SecurityConfig {
 
                         // ========== 匠人专属接口 ==========
                         .requestMatchers(HttpMethod.POST, "/api/products").hasRole("ARTISAN")
+                        .requestMatchers(HttpMethod.POST, "/api/files/products").hasAnyRole("ARTISAN", "ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/files/community").hasRole("ARTISAN")
                         .requestMatchers(HttpMethod.PUT, "/api/products/**").hasRole("ARTISAN")
                         .requestMatchers(HttpMethod.POST, "/api/messages/proposal").hasRole("ARTISAN")
                         .requestMatchers(HttpMethod.POST, "/api/custom/designs").hasRole("ARTISAN")
@@ -99,13 +107,14 @@ public class SecurityConfig {
                         .requestMatchers("/api/artisan/**").hasRole("ARTISAN")
 
                         // ========== 消费者接口 ==========
-                        .requestMatchers("/api/cart/**").hasRole("CONSUMER")
+                        .requestMatchers("/api/addresses/**").hasAnyRole("CONSUMER", "ARTISAN")
+                        .requestMatchers("/api/cart/**").hasAnyRole("CONSUMER", "ARTISAN")
                         .requestMatchers(HttpMethod.GET, "/api/orders").hasAnyRole("CONSUMER", "ARTISAN", "ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/user/apply-artisan").hasRole("CONSUMER")
-                        .requestMatchers(HttpMethod.POST, "/api/orders").hasRole("CONSUMER")
-                        .requestMatchers(HttpMethod.PUT, "/api/orders/*/pay").hasRole("CONSUMER")
-                        .requestMatchers(HttpMethod.PUT, "/api/orders/*/confirm").hasRole("CONSUMER")
-                        .requestMatchers(HttpMethod.PUT, "/api/orders/*/review").hasRole("CONSUMER")
+                        .requestMatchers(HttpMethod.POST, "/api/orders").hasAnyRole("CONSUMER", "ARTISAN")
+                        .requestMatchers(HttpMethod.PUT, "/api/orders/*/pay").hasAnyRole("CONSUMER", "ARTISAN")
+                        .requestMatchers(HttpMethod.PUT, "/api/orders/*/confirm").hasAnyRole("CONSUMER", "ARTISAN")
+                        .requestMatchers(HttpMethod.PUT, "/api/orders/*/review").hasAnyRole("CONSUMER", "ARTISAN")
                         .requestMatchers(HttpMethod.PUT, "/api/orders/*/refund").hasRole("ADMIN")
 
                         // ========== 其他需要认证的接口 ==========

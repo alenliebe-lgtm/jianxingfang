@@ -58,6 +58,19 @@ public class CommunityPost {
     private Integer commentsCount = 0;
 
     @Builder.Default
+    @Column(name = "audit_status", nullable = false, length = 16)
+    private String auditStatus = "APPROVED";
+
+    @Column(name = "audit_comment", length = 500)
+    private String auditComment;
+
+    @Column(name = "reviewed_by")
+    private Long reviewedBy;
+
+    @Column(name = "reviewed_at")
+    private LocalDateTime reviewedAt;
+
+    @Builder.Default
     @Column(name = "is_deleted", nullable = false)
     private Integer isDeleted = 0;
 

@@ -1,8 +1,10 @@
 package com.craftsman.service;
 
 import com.craftsman.entity.CommunityPost;
+import com.craftsman.entity.PostLike;
 import com.craftsman.entity.User;
 import com.craftsman.repository.CommunityPostRepository;
+import com.craftsman.repository.PostLikeRepository;
 import com.craftsman.repository.UserRepository;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -15,32 +17,52 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
 public class CommunityPostService {
 
+    public static final String AUDIT_PENDING = "PENDING";
+    public static final String AUDIT_APPROVED = "APPROVED";
+    public static final String AUDIT_REJECTED = "REJECTED";
+
     private final CommunityPostRepository communityPostRepository;
     private final UserRepository userRepository;
+    private final PostLikeRepository postLikeRepository;
     private final ObjectMapper objectMapper;
 
-    public List<CommunityPostDTO> getPosts(Long artisanId) {
-        List<CommunityPost> posts = artisanId != null
-                ? communityPostRepository.findByArtisanIdAndIsDeletedOrderByCreatedAtDesc(artisanId, 0)
-                : communityPostRepository.findByIsDeletedOrderByCreatedAtDesc(0);
+    public List<CommunityPostDTO> getPosts(Long artisanId, Long viewerId, String viewerRole) {
+        boolean isSelfArtisanView = "artisan".equals(viewerRole) && viewerId != null && viewerId.equals(artisanId);
+        List<CommunityPost> posts;
+        if (isSelfArtisanView) {
+            posts = communityPostRepository.findByArtisanIdAndIsDeletedOrderByCreatedAtDesc(artisanId, 0);
+        } else if (artisanId != null) {
+            posts = communityPostRepository.findByArtisanIdAndIsDeletedAndAuditStatusOrderByCreatedAtDesc(
+                    artisanId,
+                    0,
+                    AUDIT_APPROVED);
+        } else {
+            posts = communityPostRepository.findByIsDeletedAndAuditStatusOrderByCreatedAtDesc(0, AUDIT_APPROVED);
+        }
+        
+        // 获取当前用户的点赞记录
+        List<Long> likedPostIds = viewerId != null ? postLikeRepository.findPostIdsByUserId(viewerId) : List.of();
+        
+        return toDTOs(posts, likedPostIds);
+    }
 
-        Map<Long, User> artisanMap = userRepository.findAllById(
-                posts.stream().map(CommunityPost::getArtisanId).distinct().toList())
-                .stream()
-                .collect(java.util.stream.Collectors.toMap(User::getId, user -> user));
-
-        return posts.stream()
-                .map(post -> toDTO(post, artisanMap.get(post.getArtisanId())))
-                .toList();
+    public List<CommunityPostDTO> getPostsForAdmin(String status) {
+        String normalizedStatus = normalizeAuditStatus(status);
+        List<CommunityPost> posts = normalizedStatus == null
+                ? communityPostRepository.findByIsDeletedOrderByCreatedAtDesc(0)
+                : communityPostRepository.findByIsDeletedAndAuditStatusOrderByCreatedAtDesc(0, normalizedStatus);
+        return toDTOs(posts, List.of());
     }
 
     @Transactional
@@ -64,11 +86,12 @@ public class CommunityPostService {
                 .imagesJson(toJson(parseStringList(data.get("images"))))
                 .tagsJson(toJson(parseStringList(data.get("tags"))))
                 .price(parsePrice(data.get("price")))
+                .auditStatus("admin".equals(role) ? AUDIT_APPROVED : AUDIT_PENDING)
                 .build();
 
         post = communityPostRepository.save(post);
         User artisan = userRepository.findById(operatorId).orElse(null);
-        return toDTO(post, artisan);
+        return toDTO(post, artisan, null, false);
     }
 
     @Transactional
@@ -90,9 +113,30 @@ public class CommunityPostService {
         post.setTagsJson(toJson(parseStringList(data.get("tags"))));
         post.setPrice(parsePrice(data.get("price")));
 
+        if (!"admin".equals(role)) {
+            post.setAuditStatus(AUDIT_PENDING);
+            post.setAuditComment(null);
+            post.setReviewedBy(null);
+            post.setReviewedAt(null);
+        }
+
         post = communityPostRepository.save(post);
         User artisan = userRepository.findById(post.getArtisanId()).orElse(null);
-        return toDTO(post, artisan);
+        return toDTO(post, artisan, null, false);
+    }
+
+    @Transactional
+    public CommunityPostDTO reviewPost(Long postId, Long reviewerId, boolean approved, String comment) {
+        CommunityPost post = getPostOrThrow(postId);
+        post.setAuditStatus(approved ? AUDIT_APPROVED : AUDIT_REJECTED);
+        post.setAuditComment(trimToNull(comment));
+        post.setReviewedBy(reviewerId);
+        post.setReviewedAt(LocalDateTime.now());
+        post = communityPostRepository.save(post);
+
+        User artisan = userRepository.findById(post.getArtisanId()).orElse(null);
+        User reviewer = reviewerId == null ? null : userRepository.findById(reviewerId).orElse(null);
+        return toDTO(post, artisan, reviewer, false);
     }
 
     @Transactional
@@ -101,6 +145,61 @@ public class CommunityPostService {
         assertCanManage(post, operatorId, role);
         post.setIsDeleted(1);
         communityPostRepository.save(post);
+    }
+
+    /**
+     * 切换点赞状态（点赞/取消点赞）
+     */
+    @Transactional
+    public boolean toggleLike(Long postId, Long userId) {
+        CommunityPost post = getPostOrThrow(postId);
+        
+        // 检查是否已点赞
+        var existingLike = postLikeRepository.findByUserIdAndPostId(userId, postId);
+        
+        if (existingLike.isPresent()) {
+            // 取消点赞
+            postLikeRepository.delete(existingLike.get());
+            post.setLikesCount(Math.max(0, post.getLikesCount() - 1));
+            communityPostRepository.save(post);
+            return false; // 返回false表示未点赞
+        } else {
+            // 点赞
+            postLikeRepository.save(PostLike.builder()
+                    .userId(userId)
+                    .postId(postId)
+                    .build());
+            post.setLikesCount(post.getLikesCount() + 1);
+            communityPostRepository.save(post);
+            return true; // 返回true表示已点赞
+        }
+    }
+
+    /**
+     * 获取用户对帖子的点赞状态
+     */
+    public boolean isLiked(Long postId, Long userId) {
+        return postLikeRepository.findByUserIdAndPostId(userId, postId).isPresent();
+    }
+
+    private List<CommunityPostDTO> toDTOs(List<CommunityPost> posts, List<Long> likedPostIds) {
+        if (posts.isEmpty()) {
+            return List.of();
+        }
+
+        Map<Long, User> userMap = userRepository.findAllById(
+                posts.stream()
+                        .flatMap(post -> java.util.stream.Stream.of(post.getArtisanId(), post.getReviewedBy()))
+                        .filter(id -> id != null)
+                        .distinct()
+                        .toList())
+                .stream()
+                .collect(Collectors.toMap(User::getId, user -> user));
+
+        return posts.stream()
+                .map(post -> toDTO(post, userMap.get(post.getArtisanId()), userMap.get(post.getReviewedBy()), 
+                        likedPostIds.contains(post.getId())))
+                .toList();
     }
 
     private CommunityPost getPostOrThrow(Long postId) {
@@ -121,7 +220,7 @@ public class CommunityPostService {
         }
     }
 
-    private CommunityPostDTO toDTO(CommunityPost post, User artisan) {
+    private CommunityPostDTO toDTO(CommunityPost post, User artisan, User reviewer, boolean liked) {
         return CommunityPostDTO.builder()
                 .id(post.getId().toString())
                 .artisanId(post.getArtisanId().toString())
@@ -135,6 +234,11 @@ public class CommunityPostService {
                 .price(post.getPrice())
                 .likes(post.getLikesCount())
                 .comments(post.getCommentsCount())
+                .liked(liked)
+                .auditStatus(post.getAuditStatus())
+                .auditComment(post.getAuditComment())
+                .reviewedByName(resolveDisplayName(reviewer))
+                .reviewedAt(toEpoch(post.getReviewedAt()))
                 .createdAt(toEpoch(post.getCreatedAt()))
                 .build();
     }
@@ -158,6 +262,17 @@ public class CommunityPostService {
             return "dynamic";
         }
         return normalized;
+    }
+
+    private String normalizeAuditStatus(String status) {
+        if (status == null || status.isBlank() || "all".equalsIgnoreCase(status)) {
+            return null;
+        }
+        String normalized = status.trim().toUpperCase();
+        return switch (normalized) {
+            case AUDIT_PENDING, AUDIT_APPROVED, AUDIT_REJECTED -> normalized;
+            default -> throw new RuntimeException("Invalid audit status");
+        };
     }
 
     private String stringValue(Object value) {
@@ -227,7 +342,7 @@ public class CommunityPostService {
         }
     }
 
-    private Long toEpoch(java.time.LocalDateTime time) {
+    private Long toEpoch(LocalDateTime time) {
         return time != null ? time.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() : null;
     }
 
@@ -248,6 +363,11 @@ public class CommunityPostService {
         private BigDecimal price;
         private Integer likes;
         private Integer comments;
+        private String auditStatus;
+        private String auditComment;
+        private String reviewedByName;
+        private Long reviewedAt;
         private Long createdAt;
+        private Boolean liked; // 当前用户是否已点赞
     }
 }

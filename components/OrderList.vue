@@ -5,12 +5,13 @@ import {
   getCustomOrders,
   getOrders,
   markCustomOrderDelivered,
-  payOrder,
   shipOrder,
   submitOrderReview,
   updateCustomOrderStage,
 } from '../services/apiService.js'
 import { onImageError } from '../services/imageFallback.js'
+import { useDialogFeedback } from '../services/useDialogFeedback.js'
+import FeedbackDialog from './FeedbackDialog.vue'
 import PaymentModal from './PaymentModal.vue'
 
 const props = defineProps({
@@ -29,6 +30,7 @@ const reviewContent = ref('')
 const expandedOrderId = ref(null)
 const selectedOrderIds = ref([])
 const batchShipping = ref(false)
+const { dialog, showConfirm, closeDialog, handleDialogConfirm } = useDialogFeedback()
 
 const filter = ref('all')
 const keyword = ref('')
@@ -232,6 +234,7 @@ const normalizeCustomOrder = (customOrder) => {
         name: customOrder.artisanName,
       }
       : null,
+    shippingAddress: null,
   }
 }
 
@@ -340,16 +343,10 @@ const handlePay = (orderId, amount) => {
   payingOrder.value = { id: orderId, amount }
 }
 
-const handlePayConfirm = async (orderId, paymentMethod) => {
-  try {
-    await payOrder(orderId, paymentMethod)
-    payingOrder.value = null
-    emit('showNotification', '支付成功，等待商家发货')
-    await loadOrders()
-  } catch (error) {
-    console.error('支付失败', error)
-    emit('showNotification', error.message || '支付失败')
-  }
+const handlePaySuccess = async ({ paymentMethod }) => {
+  payingOrder.value = null
+  emit('showNotification', `已通过${paymentMethod === 'alipay' ? '支付宝' : '微信支付'}完成支付，等待商家发货`)
+  await loadOrders()
 }
 
 const shipOneOrder = async (order) => {
@@ -361,22 +358,26 @@ const shipOneOrder = async (order) => {
 }
 
 const handleShip = async (order) => {
-  if (!window.confirm('确认发货该订单？将自动生成物流单号。')) return
-  processingId.value = order.id
-  try {
-    await shipOneOrder(order)
-    selectedOrderIds.value = selectedOrderIds.value.filter((id) => id !== order.id)
-    emit('showNotification', '发货成功，物流已更新')
-    await loadOrders()
-  } catch (error) {
-    console.error('发货失败', error)
-    emit('showNotification', error.message || '发货失败')
-  } finally {
-    processingId.value = null
-  }
+  showConfirm(
+    '确认发货该订单？将自动生成物流单号。',
+    async () => {
+      processingId.value = order.id
+      try {
+        await shipOneOrder(order)
+        selectedOrderIds.value = selectedOrderIds.value.filter((id) => id !== order.id)
+        emit('showNotification', '发货成功，物流信息已更新')
+        await loadOrders()
+      } catch (error) {
+        console.error('发货失败', error)
+        emit('showNotification', error.message || '发货失败')
+      } finally {
+        processingId.value = null
+      }
+    },
+    { title: '确认发货', confirmText: '确认发货' },
+  )
 }
 
-/*
 const handleBatchShip = async () => {
   if (batchShipping.value) return
   const targetOrders = orders.value.filter((order) => isSelected(order.id) && canSelectForShipping(order))
@@ -384,87 +385,60 @@ const handleBatchShip = async () => {
     emit('showNotification', '请先选择待发货订单')
     return
   }
-  if (!window.confirm(`确认发货已选择的 ${targetOrders.length} 个订单吗？`)) return
-
-  batchShipping.value = true
-  let success = 0
-  let failed = 0
-  try {
-    for (const order of targetOrders) {
-      processingId.value = order.id
+  showConfirm(
+    `确认发货已选中的 ${targetOrders.length} 个订单吗？`,
+    async () => {
+      batchShipping.value = true
+      let success = 0
+      let failed = 0
       try {
-        await shipOneOrder(order)
-        success += 1
-      } catch (error) {
-        failed += 1
-        console.error('批量发货失败', order.id, error)
+        for (const order of targetOrders) {
+          processingId.value = order.id
+          try {
+            await shipOneOrder(order)
+            success += 1
+          } catch (error) {
+            failed += 1
+            console.error('批量发货失败', order.id, error)
+          }
+        }
+        await loadOrders()
+        if (failed > 0) {
+          emit('showNotification', `批量发货完成：成功 ${success}，失败 ${failed}`)
+        } else {
+          emit('showNotification', `已发货 ${success} 个订单`)
+        }
+      } finally {
+        processingId.value = null
+        batchShipping.value = false
       }
-    }
-    await loadOrders()
-    if (failed > 0) {
-      emit('showNotification', `批量发货完成：成功 ${success}，失败 ${failed}`)
-    } else {
-      emit('showNotification', `已发货 ${success} 个订单`)
-    }
-  } finally {
-    processingId.value = null
-    batchShipping.value = false
-  }
-}
-*/
-
-const handleBatchShip = async () => {
-  if (batchShipping.value) return
-  const targetOrders = orders.value.filter((order) => isSelected(order.id) && canSelectForShipping(order))
-  if (targetOrders.length === 0) {
-    emit('showNotification', 'Please select paid orders first')
-    return
-  }
-  if (!window.confirm(`Ship ${targetOrders.length} selected orders?`)) return
-
-  batchShipping.value = true
-  let success = 0
-  let failed = 0
-  try {
-    for (const order of targetOrders) {
-      processingId.value = order.id
-      try {
-        await shipOneOrder(order)
-        success += 1
-      } catch (error) {
-        failed += 1
-        console.error('Batch shipping failed', order.id, error)
-      }
-    }
-    await loadOrders()
-    if (failed > 0) {
-      emit('showNotification', `Batch shipping done: success ${success}, failed ${failed}`)
-    } else {
-      emit('showNotification', `Shipped ${success} orders`)
-    }
-  } finally {
-    processingId.value = null
-    batchShipping.value = false
-  }
+    },
+    { title: '批量发货', confirmText: '确认发货' },
+  )
 }
 
 const handleConfirm = async (order) => {
-  if (!window.confirm('确认已收到货物？')) return
-  processingId.value = order.id
-  try {
-    if (isCustomOrder(order)) {
-      await markCustomOrderDelivered(order.sourceId)
-    } else {
-      await confirmOrder(order.sourceId)
-    }
-    emit('showNotification', '确认收货成功')
-    await loadOrders()
-  } catch (error) {
-    console.error('确认收货失败', error)
-    emit('showNotification', error.message || '确认收货失败')
-  } finally {
-    processingId.value = null
-  }
+  showConfirm(
+    '确认已收到货物吗？',
+    async () => {
+      processingId.value = order.id
+      try {
+        if (isCustomOrder(order)) {
+          await markCustomOrderDelivered(order.sourceId)
+        } else {
+          await confirmOrder(order.sourceId)
+        }
+        emit('showNotification', '确认收货成功')
+        await loadOrders()
+      } catch (error) {
+        console.error('确认收货失败', error)
+        emit('showNotification', error.message || '确认收货失败')
+      } finally {
+        processingId.value = null
+      }
+    },
+    { title: '确认收货', confirmText: '确认收货' },
+  )
 }
 
 const handleSubmitReview = async () => {
@@ -514,131 +488,119 @@ onMounted(async () => {
 
 <template>
   <div class="space-y-6 animate-fade-in">
-    <div class="flex justify-between items-center">
+    <div class="flex items-center justify-between">
       <h2 class="text-2xl font-serif font-bold text-gray-800">
         {{ userRole === 'artisan' ? '店铺订单管理' : '我的订单' }}
       </h2>
       <div class="text-sm text-gray-500">共 {{ totalElements }} 条</div>
     </div>
 
-    <div class="bg-white border border-gray-200 rounded-xl p-4">
-      <div class="grid grid-cols-1 md:grid-cols-4 gap-3">
+    <div class="rounded-xl border border-gray-200 bg-white p-4">
+      <div class="grid grid-cols-1 gap-3 md:grid-cols-4">
         <input
           v-model="keyword"
           @keydown.enter="handleSearch"
           type="text"
           placeholder="搜索订单号 / 商品名 / 买家 / 定制订单"
-          class="md:col-span-2 border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-artisan-500 outline-none"
+          class="border border-gray-200 rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-artisan-500 md:col-span-2"
         />
         <input
           v-model="startDate"
           type="date"
-          class="border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-artisan-500 outline-none"
+          class="border border-gray-200 rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-artisan-500"
         />
         <input
           v-model="endDate"
           type="date"
-          class="border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-artisan-500 outline-none"
+          class="border border-gray-200 rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-artisan-500"
         />
       </div>
-      <div class="flex gap-2 mt-3">
-        <button @click="handleSearch" class="px-4 py-2 text-sm bg-artisan-500 text-white rounded-lg hover:bg-artisan-600">查询</button>
-        <button @click="clearSearch" class="px-4 py-2 text-sm border border-gray-300 text-gray-600 rounded-lg hover:bg-gray-50">重置</button>
+      <div class="mt-3 flex gap-2">
+        <button @click="handleSearch" class="rounded-lg bg-artisan-500 px-4 py-2 text-sm text-white hover:bg-artisan-600">查询</button>
+        <button @click="clearSearch" class="rounded-lg border border-gray-300 px-4 py-2 text-sm text-gray-600 hover:bg-gray-50">重置</button>
       </div>
     </div>
 
-    <div class="flex space-x-1 bg-white p-1 rounded-lg border border-gray-200 overflow-x-auto">
+    <div class="flex space-x-1 overflow-x-auto rounded-lg border border-gray-200 bg-white p-1">
       <button
         v-for="tab in filterTabs"
         :key="tab.id"
         @click="filter = tab.id"
-        :class="['px-4 py-2 rounded-md text-sm font-medium transition-colors whitespace-nowrap', filter === tab.id ? 'bg-artisan-500 text-white shadow-sm' : 'text-gray-600 hover:bg-gray-50']"
+        :class="['whitespace-nowrap rounded-md px-4 py-2 text-sm font-medium transition-colors', filter === tab.id ? 'bg-artisan-500 text-white shadow-sm' : 'text-gray-600 hover:bg-gray-50']"
       >
         {{ tab.label }}
       </button>
     </div>
 
-    <div v-if="userRole === 'artisan'" class="bg-white border border-gray-200 rounded-xl p-3 flex items-center justify-between gap-3">
+    <div v-if="userRole === 'artisan'" class="flex items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white p-3">
       <label class="inline-flex items-center gap-2 text-sm text-gray-600">
         <input
           type="checkbox"
           :checked="allSelectableOnPageSelected"
           @change="toggleSelectAllOnPage"
-          class="w-4 h-4 rounded border-gray-300 text-artisan-500 focus:ring-artisan-500"
+          class="h-4 w-4 rounded border-gray-300 text-artisan-500 focus:ring-artisan-500"
         />
-        全选本页待发货
+        全选本页待发货订单
       </label>
       <button
         @click="handleBatchShip"
         :disabled="selectedShipCount === 0 || batchShipping"
-        class="px-4 py-2 text-sm bg-artisan-500 text-white rounded-lg hover:bg-artisan-600 disabled:opacity-50 disabled:cursor-not-allowed"
+        class="rounded-lg bg-artisan-500 px-4 py-2 text-sm text-white hover:bg-artisan-600 disabled:cursor-not-allowed disabled:opacity-50"
       >
-        {{ batchShipping ? '发货中...' : `发货所选(${selectedShipCount})` }}
+        {{ batchShipping ? '发货中...' : `批量发货（${selectedShipCount}）` }}
       </button>
     </div>
 
     <div v-if="loading" class="p-12 text-center text-gray-400">加载订单中...</div>
-    <div v-else-if="orders.length === 0" class="bg-white rounded-xl p-12 text-center text-gray-500 border border-gray-100 shadow-sm">
+    <div v-else-if="orders.length === 0" class="rounded-xl border border-gray-100 bg-white p-12 text-center text-gray-500 shadow-sm">
       没有找到相关订单
     </div>
 
     <div v-else class="space-y-4">
-      <div v-for="order in orders" :key="order.id" class="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
-        <div class="px-6 py-3 bg-gray-50 border-b border-gray-100 flex justify-between items-center text-xs text-gray-500">
+      <div v-for="order in orders" :key="order.id" class="overflow-hidden rounded-xl border border-gray-100 bg-white shadow-sm">
+        <div class="flex items-center justify-between border-b border-gray-100 bg-gray-50 px-6 py-3 text-xs text-gray-500">
           <div class="flex items-center gap-3">
             <span>{{ formatDateTime(order.createdAt) }}</span>
-            <span>订单号 {{ order.orderNo || order.id }}</span>
-            <span v-if="isCustomOrder(order)" class="px-2 py-0.5 rounded bg-blue-100 text-blue-700">定制</span>
-            <button
-              v-if="false && userRole === 'artisan' && isCustomOrder(order) && order.status === 'paid'"
-              @click="handleShip(order)"
-              :disabled="processingId === order.id || batchShipping"
-              class="px-4 py-2 bg-artisan-500 text-white text-sm rounded hover:bg-artisan-600 disabled:opacity-50"
-            >
-              {{ processingId === order.id ? '处理中...' : '立即发货' }}
-            </button>
-
-            <span
-              v-if="isCustomOrder(order) && order.customStage"
-              class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-700"
-            >
+            <span>订单号：{{ order.orderNo || order.id }}</span>
+            <span v-if="isCustomOrder(order)" class="rounded bg-blue-100 px-2 py-0.5 text-blue-700">定制</span>
+            <span v-if="isCustomOrder(order) && order.customStage" class="rounded bg-indigo-100 px-2 py-0.5 text-indigo-700">
               {{ getCustomStageLabel(order.customStage) }}
             </span>
           </div>
           <div class="flex items-center gap-3">
-            <label v-if="canSelectForShipping(order)" class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+            <label v-if="canSelectForShipping(order)" class="inline-flex cursor-pointer select-none items-center gap-1.5">
               <input
                 type="checkbox"
                 :checked="isSelected(order.id)"
                 @change="toggleSelect(order)"
-                class="w-4 h-4 rounded border-gray-300 text-artisan-500 focus:ring-artisan-500"
+                class="h-4 w-4 rounded border-gray-300 text-artisan-500 focus:ring-artisan-500"
               />
               <span class="text-xs text-gray-600">选择发货</span>
             </label>
-            <span :class="['px-3 py-1 rounded-full text-xs font-bold', getStatusInfo(order.status).color]">{{ getStatusInfo(order.status).label }}</span>
+            <span :class="['rounded-full px-3 py-1 text-xs font-bold', getStatusInfo(order.status).color]">{{ getStatusInfo(order.status).label }}</span>
           </div>
         </div>
 
         <div class="p-6">
-          <div v-for="(item, idx) in (order.items || [])" :key="idx" class="flex items-center mb-4 last:mb-0">
-            <img :src="item.image || fallbackItemImage" @error="(event) => onImageError(event, fallbackItemImage)" class="w-16 h-16 rounded object-cover border border-gray-100 mr-4" :alt="item.name" />
+          <div v-for="(item, idx) in (order.items || [])" :key="idx" class="mb-4 flex items-center last:mb-0">
+            <img :src="item.image || fallbackItemImage" @error="(event) => onImageError(event, fallbackItemImage)" class="mr-4 h-16 w-16 rounded border border-gray-100 object-cover" :alt="item.name" />
             <div class="flex-1">
-              <h4 class="font-bold text-gray-800 text-sm">{{ item.name }}</h4>
-              <p class="text-xs text-gray-500">数量: {{ item.quantity || '-' }}</p>
+              <h4 class="text-sm font-bold text-gray-800">{{ item.name }}</h4>
+              <p class="text-xs text-gray-500">数量：{{ item.quantity || '-' }}</p>
             </div>
             <div class="text-sm font-medium">{{ displayAmount(itemTotalAmount(item)) }}</div>
           </div>
         </div>
 
-        <div class="px-6 py-4 border-t border-gray-100 flex flex-wrap justify-between items-center gap-3">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 px-6 py-4">
           <div class="text-sm">
-            {{ userRole === 'artisan' ? '订单金额:' : '实付:' }}
+            {{ userRole === 'artisan' ? '订单金额：' : '实付：' }}
             <span class="text-lg font-bold text-artisan-600">{{ displayAmount(order.totalAmount) }}</span>
           </div>
-          <div class="flex flex-wrap gap-2 items-center">
+          <div class="flex flex-wrap items-center gap-2">
             <button
               @click="toggleExpanded(order.id)"
-              class="px-3 py-2 text-sm border border-gray-300 text-gray-600 rounded hover:bg-gray-50"
+              class="rounded border border-gray-300 px-3 py-2 text-sm text-gray-600 hover:bg-gray-50"
             >
               {{ expandedOrderId === order.id ? '收起详情' : '查看详情' }}
             </button>
@@ -646,7 +608,7 @@ onMounted(async () => {
             <button
               v-if="userRole === 'consumer' && isStandardOrder(order) && order.status === 'pending_payment'"
               @click="handlePay(order.sourceId, Number(order.totalAmount || 0))"
-              class="px-4 py-2 bg-artisan-500 text-white text-sm rounded hover:bg-artisan-600"
+              class="rounded bg-artisan-500 px-4 py-2 text-sm text-white hover:bg-artisan-600"
             >
               立即支付
             </button>
@@ -655,7 +617,7 @@ onMounted(async () => {
               v-if="userRole === 'consumer' && order.status === 'shipped'"
               @click="handleConfirm(order)"
               :disabled="processingId === order.id || batchShipping"
-              class="px-4 py-2 bg-gray-800 text-white text-sm rounded hover:bg-gray-900 disabled:opacity-50"
+              class="rounded bg-gray-800 px-4 py-2 text-sm text-white hover:bg-gray-900 disabled:opacity-50"
             >
               {{ processingId === order.id ? '处理中...' : '确认收货' }}
             </button>
@@ -663,47 +625,31 @@ onMounted(async () => {
             <button
               v-if="userRole === 'consumer' && isStandardOrder(order) && order.status === 'completed' && !order.review"
               @click="reviewOrderId = order.sourceId"
-              class="px-4 py-2 border border-artisan-500 text-artisan-600 text-sm rounded hover:bg-artisan-50"
+              class="rounded border border-artisan-500 px-4 py-2 text-sm text-artisan-600 hover:bg-artisan-50"
             >
               评价商品
             </button>
 
             <button
-              v-if="userRole === 'artisan' && isStandardOrder(order) && order.status === 'paid'"
+              v-if="userRole === 'artisan' && order.status === 'paid'"
               @click="handleShip(order)"
               :disabled="processingId === order.id"
-              class="px-4 py-2 bg-artisan-500 text-white text-sm rounded hover:bg-artisan-600 disabled:opacity-50"
+              class="rounded bg-artisan-500 px-4 py-2 text-sm text-white hover:bg-artisan-600 disabled:opacity-50"
             >
               {{ processingId === order.id ? '处理中...' : '立即发货' }}
             </button>
 
-            <span
-              v-if="false && userRole === 'artisan' && isCustomOrder(order) && order.status === 'paid'"
-              class="px-4 py-2 border border-gray-200 text-gray-400 text-sm rounded"
-            >
-              定制单请在“定制管理”处理
-            </span>
-
-            <button
-              v-if="userRole === 'artisan' && isCustomOrder(order) && order.status === 'paid'"
-              @click="handleShip(order)"
-              :disabled="processingId === order.id"
-              class="px-4 py-2 bg-artisan-500 text-white text-sm rounded hover:bg-artisan-600 disabled:opacity-50"
-            >
-              {{ processingId === order.id ? '处理中...' : '立即发货' }}
-            </button>
-
-            <span v-if="userRole === 'artisan' && order.status === 'shipped'" class="px-4 py-2 border border-gray-200 text-gray-400 text-sm rounded">
+            <span v-if="userRole === 'artisan' && order.status === 'shipped'" class="rounded border border-gray-200 px-4 py-2 text-sm text-gray-400">
               已发货
             </span>
           </div>
         </div>
 
-        <div v-if="expandedOrderId === order.id" class="px-6 pb-6 pt-2 border-t border-dashed border-gray-200 bg-gray-50/60">
-          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div class="bg-white border border-gray-100 rounded-lg p-4">
-              <h4 class="font-semibold text-gray-800 mb-3">订单信息</h4>
-              <div class="text-sm text-gray-600 space-y-1">
+        <div v-if="expandedOrderId === order.id" class="border-t border-dashed border-gray-200 bg-gray-50/60 px-6 pb-6 pt-2">
+          <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div class="rounded-lg border border-gray-100 bg-white p-4">
+              <h4 class="mb-3 font-semibold text-gray-800">订单信息</h4>
+              <div class="space-y-1 text-sm text-gray-600">
                 <div v-if="userRole !== 'artisan' && order.artisan">匠人：{{ order.artisan.name }}</div>
                 <div>订单号：{{ order.orderNo || order.id }}</div>
                 <div>订单类型：{{ isCustomOrder(order) ? '定制订单' : '商城订单' }}</div>
@@ -716,22 +662,24 @@ onMounted(async () => {
               </div>
             </div>
 
-            <div class="bg-white border border-gray-100 rounded-lg p-4">
-              <h4 class="font-semibold text-gray-800 mb-3">物流信息</h4>
-              <div class="text-sm text-gray-600 space-y-1">
+            <div class="rounded-lg border border-gray-100 bg-white p-4">
+              <h4 class="mb-3 font-semibold text-gray-800">物流信息</h4>
+              <div class="space-y-1 text-sm text-gray-600">
+                <div v-if="order.shippingAddress?.receiverName">收货人：{{ order.shippingAddress.receiverName }}（{{ order.shippingAddress.receiverMobile || '-' }}）</div>
+                <div v-if="order.shippingAddress?.fullAddress">收货地址：{{ order.shippingAddress.fullAddress }}</div>
                 <div>物流公司：{{ order.logistics?.company || '-' }}</div>
                 <div>运单号：{{ order.logistics?.trackingNo || '-' }}</div>
                 <div v-if="order.logistics?.history?.[0]">最新状态：{{ order.logistics.history[0].status }}（{{ order.logistics.history[0].time }}）</div>
               </div>
             </div>
 
-            <div class="bg-white border border-gray-100 rounded-lg p-4 lg:col-span-2">
-              <h4 class="font-semibold text-gray-800 mb-3">订单时间线</h4>
-              <div class="grid grid-cols-1 md:grid-cols-2 gap-2 text-sm text-gray-600">
+            <div class="rounded-lg border border-gray-100 bg-white p-4 lg:col-span-2">
+              <h4 class="mb-3 font-semibold text-gray-800">订单时间线</h4>
+              <div class="grid grid-cols-1 gap-2 text-sm text-gray-600 md:grid-cols-2">
                 <div
                   v-for="node in toTimeline(order)"
                   :key="`${order.id}-${node.key}`"
-                  class="flex justify-between border border-gray-100 rounded px-3 py-2 bg-gray-50"
+                  class="flex justify-between rounded border border-gray-100 bg-gray-50 px-3 py-2"
                 >
                   <span>{{ node.label }}</span>
                   <span>{{ formatDateTime(node.timestamp) }}</span>
@@ -739,8 +687,8 @@ onMounted(async () => {
               </div>
             </div>
 
-            <div class="bg-white border border-gray-100 rounded-lg p-4 lg:col-span-2" v-if="order.review">
-              <h4 class="font-semibold text-gray-800 mb-3">买家评价</h4>
+            <div v-if="order.review" class="rounded-lg border border-gray-100 bg-white p-4 lg:col-span-2">
+              <h4 class="mb-3 font-semibold text-gray-800">买家评价</h4>
               <div class="text-sm text-gray-700">
                 <div class="mb-1">评分：{{ order.review.rating }}/5</div>
                 <div class="mb-1">内容：{{ order.review.content }}</div>
@@ -752,17 +700,17 @@ onMounted(async () => {
       </div>
     </div>
 
-    <div class="flex justify-end items-center gap-2" v-if="totalPages > 1">
-      <button @click="goPrev" :disabled="!canPrev" class="px-3 py-1.5 text-sm border border-gray-300 rounded disabled:opacity-40 hover:bg-gray-50">上一页</button>
+    <div v-if="totalPages > 1" class="flex items-center justify-end gap-2">
+      <button @click="goPrev" :disabled="!canPrev" class="rounded border border-gray-300 px-3 py-1.5 text-sm hover:bg-gray-50 disabled:opacity-40">上一页</button>
       <span class="text-sm text-gray-600">第 {{ page + 1 }} / {{ totalPages }} 页</span>
-      <button @click="goNext" :disabled="!canNext" class="px-3 py-1.5 text-sm border border-gray-300 rounded disabled:opacity-40 hover:bg-gray-50">下一页</button>
+      <button @click="goNext" :disabled="!canNext" class="rounded border border-gray-300 px-3 py-1.5 text-sm hover:bg-gray-50 disabled:opacity-40">下一页</button>
     </div>
 
     <div v-if="reviewOrderId && userRole === 'consumer'" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div class="bg-white rounded-xl shadow-xl w-full max-w-md p-6 animate-fade-in-up">
-        <h3 class="text-xl font-bold mb-4">评价订单</h3>
+      <div class="w-full max-w-md rounded-xl bg-white p-6 shadow-xl animate-fade-in-up">
+        <h3 class="mb-4 text-xl font-bold">评价订单</h3>
         <div class="mb-4">
-          <label class="block text-sm font-medium text-gray-700 mb-2">评分</label>
+          <label class="mb-2 block text-sm font-medium text-gray-700">评分</label>
           <div class="flex space-x-2">
             <button
               v-for="star in 5"
@@ -775,22 +723,34 @@ onMounted(async () => {
           </div>
         </div>
         <div class="mb-6">
-          <label class="block text-sm font-medium text-gray-700 mb-2">评价内容</label>
-          <textarea :rows="4" class="w-full border border-gray-300 rounded-lg p-3 text-sm focus:ring-2 focus:ring-artisan-500 outline-none" placeholder="分享你的购物体验..." v-model="reviewContent"></textarea>
+          <label class="mb-2 block text-sm font-medium text-gray-700">评价内容</label>
+          <textarea v-model="reviewContent" :rows="4" class="w-full rounded-lg border border-gray-300 p-3 text-sm outline-none focus:ring-2 focus:ring-artisan-500" placeholder="分享你的购物体验..."></textarea>
         </div>
         <div class="flex justify-end space-x-3">
-          <button @click="reviewOrderId = null" class="px-4 py-2 text-gray-500 hover:bg-gray-100 rounded">取消</button>
-          <button @click="handleSubmitReview" class="px-4 py-2 bg-artisan-500 text-white rounded hover:bg-artisan-600">提交评价</button>
+          <button @click="reviewOrderId = null" class="rounded px-4 py-2 text-gray-500 hover:bg-gray-100">取消</button>
+          <button @click="handleSubmitReview" class="rounded bg-artisan-500 px-4 py-2 text-white hover:bg-artisan-600">提交评价</button>
         </div>
       </div>
     </div>
 
     <PaymentModal
       v-if="payingOrder"
-      :orderId="payingOrder.id"
-      :totalAmount="payingOrder.amount"
-      @pay="handlePayConfirm"
+      :orderId="String(payingOrder.id)"
+      :totalAmount="Number(payingOrder.amount || 0)"
+      @success="handlePaySuccess"
       @close="payingOrder = null"
+    />
+
+    <FeedbackDialog
+      :open="dialog.open"
+      :mode="dialog.mode"
+      :title="dialog.title"
+      :message="dialog.message"
+      :confirmText="dialog.confirmText"
+      :cancelText="dialog.cancelText"
+      :tone="dialog.tone"
+      @confirm="handleDialogConfirm"
+      @close="closeDialog"
     />
   </div>
 </template>

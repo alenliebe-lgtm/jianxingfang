@@ -5,18 +5,26 @@ import com.craftsman.dto.product.ProductDTO;
 import com.craftsman.entity.User;
 import com.craftsman.repository.UserRepository;
 import com.craftsman.service.AdminService;
+import com.craftsman.service.CommunityPostService;
 import com.craftsman.service.ProductService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 
+import java.time.ZoneId;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/**
- * 管理后台控制器
- */
 @RestController
 @RequestMapping("/api/admin")
 @RequiredArgsConstructor
@@ -25,20 +33,13 @@ public class AdminController {
     private final AdminService adminService;
     private final UserRepository userRepository;
     private final ProductService productService;
+    private final CommunityPostService communityPostService;
 
-    /**
-     * 获取平台统计数据
-     * GET /api/admin/stats
-     */
     @GetMapping("/stats")
     public ApiResponse<AdminService.AdminStatsDTO> getStats() {
         return ApiResponse.success(adminService.getStats());
     }
 
-    /**
-     * 获取用户列表
-     * GET /api/admin/users
-     */
     @GetMapping("/users")
     public ApiResponse<List<UserDTO>> getUsers() {
         List<User> users = userRepository.findByIsDeleted(0, PageRequest.of(0, 100)).getContent();
@@ -46,10 +47,6 @@ public class AdminController {
         return ApiResponse.success(dtos);
     }
 
-    /**
-     * 更新用户状态
-     * PUT /api/admin/users/{id}/status
-     */
     @PutMapping("/users/{id}/status")
     public ApiResponse<String> updateUserStatus(
             @PathVariable Long id,
@@ -61,13 +58,9 @@ public class AdminController {
         user.setStatus("active".equals(status) ? User.STATUS_ENABLED : User.STATUS_DISABLED);
         userRepository.save(user);
 
-        return ApiResponse.success("状态更新成功");
+        return ApiResponse.success("用户状态已更新");
     }
 
-    /**
-     * 获取所有商品(含下架)
-     * GET /api/admin/products
-     */
     @GetMapping("/products")
     public ApiResponse<Page<ProductDTO>> getAllProducts(
             @RequestParam(defaultValue = "0") int page,
@@ -75,46 +68,33 @@ public class AdminController {
         return ApiResponse.success(productService.getAllProductsAdmin(page, size));
     }
 
-    /**
-     * 更新商品状态
-     * PUT /api/admin/products/{id}/status
-     */
     @PutMapping("/products/{id}/status")
     public ApiResponse<String> updateProductStatus(
             @PathVariable Long id,
             @RequestBody Map<String, Integer> body) {
         productService.updateProductStatus(id, body.get("status"));
-        return ApiResponse.success("商品状态更新成功");
+        return ApiResponse.success("商品状态已更新");
     }
 
-    /**
-     * 获取待审核匠人
-     * GET /api/admin/pending-artisans
-     */
     @GetMapping("/pending-artisans")
     public ApiResponse<List<Map<String, Object>>> getPendingArtisans() {
-        // 查询角色为匠人、审核状态为待审核、未删除的用户
         List<User> pending = userRepository.findByRoleAndVerifyStatusAndIsDeleted(
                 User.ROLE_ARTISAN, User.VERIFY_PENDING, 0);
-        List<Map<String, Object>> result = pending.stream().map(u -> {
-            Map<String, Object> map = new java.util.HashMap<>();
-            map.put("id", u.getId());
-            map.put("name", u.getNickname() != null ? u.getNickname() : u.getUsername());
-            map.put("skills", u.getSkills() != null ? u.getSkills() : "未填写");
-            map.put("portfolio", u.getPortfolio() != null ? u.getPortfolio() : "");
-            map.put("bio", u.getBio() != null ? u.getBio() : "");
-            map.put("applyTime", u.getCreatedAt() != null
-                    ? u.getCreatedAt().atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        List<Map<String, Object>> result = pending.stream().map(user -> {
+            Map<String, Object> item = new HashMap<>();
+            item.put("id", user.getId());
+            item.put("name", user.getNickname() != null ? user.getNickname() : user.getUsername());
+            item.put("skills", user.getSkills() != null ? user.getSkills() : "未填写");
+            item.put("portfolio", user.getPortfolio() != null ? user.getPortfolio() : "");
+            item.put("bio", user.getBio() != null ? user.getBio() : "");
+            item.put("applyTime", user.getCreatedAt() != null
+                    ? user.getCreatedAt().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
                     : System.currentTimeMillis());
-            return map;
+            return item;
         }).toList();
         return ApiResponse.success(result);
     }
 
-    /**
-     * 审核匠人
-     * PUT /api/admin/artisans/{id}/verify
-     */
     @PutMapping("/artisans/{id}/verify")
     public ApiResponse<String> verifyArtisan(
             @PathVariable Long id,
@@ -124,11 +104,9 @@ public class AdminController {
                 .orElseThrow(() -> new RuntimeException("用户不存在"));
 
         if (approved) {
-            // 审核通过：启用账号，设置审核状态为已通过
             user.setVerifyStatus(User.VERIFY_APPROVED);
             user.setStatus(User.STATUS_ENABLED);
         } else {
-            // 审核拒绝：禁用账号，设置审核状态为已拒绝
             user.setVerifyStatus(User.VERIFY_REJECTED);
             user.setStatus(User.STATUS_DISABLED);
         }
@@ -137,9 +115,32 @@ public class AdminController {
         return ApiResponse.success(approved ? "审核通过" : "已驳回");
     }
 
-    /**
-     * 转换用户DTO
-     */
+    @GetMapping("/posts")
+    public ApiResponse<List<CommunityPostService.CommunityPostDTO>> getPosts(
+            @RequestParam(required = false) String status) {
+        return ApiResponse.success(communityPostService.getPostsForAdmin(status));
+    }
+
+    @PutMapping("/posts/{id}/review")
+    public ApiResponse<CommunityPostService.CommunityPostDTO> reviewPost(
+            @PathVariable Long id,
+            @RequestBody Map<String, Object> body,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        try {
+            User reviewer = getCurrentUser(userDetails);
+            boolean approved = Boolean.TRUE.equals(body.get("approved"));
+            String comment = body.get("comment") == null ? null : body.get("comment").toString();
+            return ApiResponse.success(communityPostService.reviewPost(id, reviewer.getId(), approved, comment));
+        } catch (Exception e) {
+            return ApiResponse.error(e.getMessage());
+        }
+    }
+
+    private User getCurrentUser(UserDetails userDetails) {
+        return userRepository.findByUsername(userDetails.getUsername())
+                .orElseThrow(() -> new RuntimeException("用户不存在"));
+    }
+
     private UserDTO toUserDTO(User user) {
         return UserDTO.builder()
                 .id(user.getId().toString())
@@ -148,7 +149,7 @@ public class AdminController {
                 .role(user.getRoleName())
                 .status(user.getStatus() == User.STATUS_ENABLED ? "active" : "banned")
                 .joinDate(user.getCreatedAt() != null
-                        ? user.getCreatedAt().atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                        ? user.getCreatedAt().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
                         : System.currentTimeMillis())
                 .build();
     }

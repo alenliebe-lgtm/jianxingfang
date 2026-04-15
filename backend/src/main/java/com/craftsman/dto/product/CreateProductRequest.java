@@ -42,6 +42,21 @@ public class CreateProductRequest {
     private String detailHtml;
 
     /**
+     * 材质标签
+     */
+    private List<String> material;
+
+    /**
+     * 风格
+     */
+    private String style;
+
+    /**
+     * 主题标签
+     */
+    private List<String> tags;
+
+    /**
      * 类型: 1-成品, 2-支持定制
      */
     private Integer type = 1;

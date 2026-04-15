@@ -63,6 +63,9 @@ public class CustomRequirement {
     @Column(name = "assigned_artisan_id")
     private Long assignedArtisanId;
 
+    @Column(name = "invited_artisan_id")
+    private Long invitedArtisanId;
+
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)
     private LocalDateTime createdAt;
@@ -72,6 +75,7 @@ public class CustomRequirement {
     private LocalDateTime updatedAt;
 
     public static final String STATUS_INIT = "INIT";
+    public static final String STATUS_ARTISAN_INVITED = "ARTISAN_INVITED";
     public static final String STATUS_COMMUNICATING = "COMMUNICATING";
     public static final String STATUS_LOCKED = "LOCKED";
     public static final String STATUS_PRODUCING = "PRODUCING";

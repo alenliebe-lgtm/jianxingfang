@@ -1,8 +1,3 @@
-﻿/**
- * 鍖犲績鍧婂墠绔?API 鏈嶅姟
- * 瀵规帴鍚庣 Spring Boot RESTful API
- */
-
 const API_BASE_URL = 'http://localhost:8080';
 const AUTH_TOKEN_KEY = 'auth_token';
 
@@ -66,13 +61,9 @@ const normalizeOrder = (order) => {
         items: Array.isArray(order.items) ? order.items.map(normalizeOrderItem) : [],
     };
 };
-
-// 鑾峰彇瀛樺偍鐨凾oken
 const getToken = () => {
     const sessionToken = sessionStorage.getItem(AUTH_TOKEN_KEY);
     if (sessionToken) return sessionToken;
-
-    // 兼容旧版本：首次读取时把 localStorage token 迁移到 sessionStorage
     const legacyToken = localStorage.getItem(AUTH_TOKEN_KEY);
     if (legacyToken) {
         sessionStorage.setItem(AUTH_TOKEN_KEY, legacyToken);
@@ -81,28 +72,24 @@ const getToken = () => {
     }
     return null;
 };
-
-// 璁剧疆Token
 export const setToken = (token) => {
     sessionStorage.setItem(AUTH_TOKEN_KEY, token);
 };
-
-// 娓呴櫎Token
 export const clearToken = () => {
     sessionStorage.removeItem(AUTH_TOKEN_KEY);
-    // 清理旧版本遗留
     localStorage.removeItem(AUTH_TOKEN_KEY);
 };
-
-// 閫氱敤璇锋眰鏂规硶
 const request = async (endpoint, options = {}) => {
     const token = getToken();
+    const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
 
     const headers = {
-        'Content-Type': 'application/json',
         ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
         ...options.headers,
     };
+    if (!isFormData && !headers['Content-Type']) {
+        headers['Content-Type'] = 'application/json';
+    }
 
     const response = await fetch(`${API_BASE_URL}${endpoint}`, {
         ...options,
@@ -111,7 +98,7 @@ const request = async (endpoint, options = {}) => {
 
     if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.message || `璇锋眰澶辫触: ${response.status}`);
+        throw new Error(errorData.message || `请求失败: ${response.status}`);
     }
 
     const result = await response.json();
@@ -121,11 +108,6 @@ const request = async (endpoint, options = {}) => {
     return result;
 };
 
-// ========== 璁よ瘉妯″潡 ==========
-
-/**
- * 鍓嶅彴鐢ㄦ埛鐧诲綍(娑堣垂鑰?鍖犱汉)
- */
 export const login = async (username, password) => {
     const res = await request('/api/auth/login', {
         method: 'POST',
@@ -136,12 +118,9 @@ export const login = async (username, password) => {
         setToken(res.data.token);
         return res.data;
     }
-    throw new Error(res.message || '鐧诲綍澶辫触');
+    throw new Error(res.message || '登录失败');
 };
 
-/**
- * 绠＄悊鍛樼櫥褰?鐙珛鎺ュ彛)
- */
 export const adminLogin = async (username, password) => {
     const res = await request('/api/admin/auth/login', {
         method: 'POST',
@@ -152,12 +131,9 @@ export const adminLogin = async (username, password) => {
         setToken(res.data.token);
         return res.data;
     }
-    throw new Error(res.message || '鐧诲綍澶辫触');
+    throw new Error(res.message || '登录失败');
 };
 
-/**
- * 娑堣垂鑰呮敞鍐?
- */
 export const register = async (data) => {
     const res = await request('/api/auth/register', {
         method: 'POST',
@@ -165,13 +141,10 @@ export const register = async (data) => {
     });
 
     if (res.code !== 200) {
-        throw new Error(res.message || '娉ㄥ唽澶辫触');
+        throw new Error(res.message || '注册失败');
     }
 };
 
-/**
- * 鍖犱汉鍏ラ┗鐢宠
- */
 export const registerArtisan = async (data) => {
     const res = await request('/api/auth/register/artisan', {
         method: 'POST',
@@ -179,28 +152,24 @@ export const registerArtisan = async (data) => {
     });
 
     if (res.code !== 200) {
-        throw new Error(res.message || '鐢宠鎻愪氦澶辫触');
+        throw new Error(res.message || '申请提交失败');
     }
 };
 
-/**
- * 閫€鍑虹櫥褰?
- */
 export const logout = () => {
     clearToken();
 };
 
-// ========== 鍟嗗搧妯″潡 ==========
-
-/**
- * 鑾峰彇鍟嗗搧鍒楄〃
- */
 export const getProducts = async (params) => {
     const queryParams = new URLSearchParams();
+    if (params?.artisanId) queryParams.append('artisanId', params.artisanId.toString());
     if (params?.category) queryParams.append('category', params.category.toString());
     if (params?.search) queryParams.append('search', params.search);
     if (params?.minPrice) queryParams.append('minPrice', params.minPrice.toString());
     if (params?.maxPrice) queryParams.append('maxPrice', params.maxPrice.toString());
+    if (params?.material) queryParams.append('material', params.material);
+    if (params?.style) queryParams.append('style', params.style);
+    if (params?.tag) queryParams.append('tag', params.tag);
     queryParams.append('page', (params?.page ?? 0).toString());
     queryParams.append('size', (params?.size ?? 20).toString());
 
@@ -212,27 +181,21 @@ export const getProducts = async (params) => {
     };
 };
 
-/**
- * 鑾峰彇鍟嗗搧璇︽儏
- */
 export const getProductById = async (id) => {
     const res = await request(`/api/products/${id}`);
     return normalizeProduct(res.data);
 };
 
-/**
- * 鑾峰彇鍒嗙被鍒楄〃
- */
 export const getCategories = async () => {
     const res = await request('/api/products/categories');
     return res.data;
 };
 
-// ========== 璐墿杞︽ā鍧?==========
+export const getProductFilters = async () => {
+    const res = await request('/api/products/filters');
+    return res.data || { materials: [], styles: [], tags: [] };
+};
 
-/**
- * 鑾峰彇璐墿杞?
- */
 export const getCart = async () => {
     const res = await request('/api/cart');
     return (res.data || []).map((item) => ({
@@ -241,9 +204,6 @@ export const getCart = async () => {
     }));
 };
 
-/**
- * 娣诲姞鍟嗗搧鍒拌喘鐗╄溅
- */
 export const addToCart = async (productId) => {
     const rawProductId = typeof productId === 'object' && productId !== null
         ? (productId.id ?? productId.productId)
@@ -260,9 +220,6 @@ export const addToCart = async (productId) => {
     });
 };
 
-/**
- * 鏇存柊璐墿杞﹀晢鍝佹暟閲?
- */
 export const updateCartItem = async (itemId, delta) => {
     await request(`/api/cart/${itemId}`, {
         method: 'PUT',
@@ -270,20 +227,46 @@ export const updateCartItem = async (itemId, delta) => {
     });
 };
 
-/**
- * 鍒犻櫎璐墿杞﹀晢鍝?
- */
 export const removeFromCart = async (itemId) => {
     await request(`/api/cart/${itemId}`, {
         method: 'DELETE',
     });
 };
 
-// ========== 璁㈠崟妯″潡 ==========
+export const getAddresses = async () => {
+    const res = await request('/api/addresses');
+    return res.data || [];
+};
 
-/**
- * 鑾峰彇璁㈠崟鍒楄〃
- */
+export const createAddress = async (payload) => {
+    const res = await request('/api/addresses', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+    });
+    return res.data;
+};
+
+export const updateAddress = async (addressId, payload) => {
+    const res = await request(`/api/addresses/${addressId}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+    });
+    return res.data;
+};
+
+export const setDefaultAddress = async (addressId) => {
+    const res = await request(`/api/addresses/${addressId}/default`, {
+        method: 'PUT',
+    });
+    return res.data;
+};
+
+export const deleteAddress = async (addressId) => {
+    await request(`/api/addresses/${addressId}`, {
+        method: 'DELETE',
+    });
+};
+
 export const getOrders = async (params = {}) => {
     const queryParams = new URLSearchParams();
     queryParams.append('page', (params.page ?? 0).toString());
@@ -300,46 +283,40 @@ export const getOrders = async (params = {}) => {
     };
 };
 
-/**
- * 鍒涘缓璁㈠崟(浠庤喘鐗╄溅)
- */
-export const createOrder = async () => {
+export const createOrder = async (payload = {}) => {
+    const requestBody = typeof payload === 'object' && payload !== null
+        ? payload
+        : (payload ? { addressId: payload } : {});
     const res = await request('/api/orders', {
         method: 'POST',
+        body: JSON.stringify(requestBody),
     });
     return res.data;
 };
 
-/**
- * 鏀粯 dev璁㈠崟
- */
+export const prepareOrderPayment = async (orderId, paymentMethod = 'wechat') => {
+    const res = await request(`/api/orders/${orderId}/payment-session?paymentMethod=${paymentMethod}`);
+    return res.data;
+};
+
 export const payOrder = async (orderId, paymentMethod = 'wechat') => {
     await request(`/api/orders/${orderId}/pay?paymentMethod=${paymentMethod}`, {
         method: 'PUT',
     });
 };
 
-/**
- * 鍙戣揣(鍖犱汉)
- */
 export const shipOrder = async (orderId) => {
     await request(`/api/orders/${orderId}/ship`, {
         method: 'PUT',
     });
 };
 
-/**
- * 纭鏀惰揣
- */
 export const confirmOrder = async (orderId) => {
     await request(`/api/orders/${orderId}/confirm`, {
         method: 'PUT',
     });
 };
 
-/**
- * 提交订单评价
- */
 export const submitOrderReview = async (orderId, data) => {
     const res = await request(`/api/orders/${orderId}/review`, {
         method: 'PUT',
@@ -348,19 +325,11 @@ export const submitOrderReview = async (orderId, data) => {
     return res.data;
 };
 
-// ========== 瀹氬埗妯″潡 ==========
-
-/**
- * 鑾峰彇瀹氬埗闇€姹傚垪琛?
- */
 export const getCustomRequests = async () => {
     const res = await request('/api/custom/requests');
     return res.data;
 };
 
-/**
- * 鎻愪氦瀹氬埗闇€姹?
- */
 export const submitCustomRequest = async (data) => {
     const res = await request('/api/custom/requests', {
         method: 'POST',
@@ -369,9 +338,6 @@ export const submitCustomRequest = async (data) => {
     return res.data.id;
 };
 
-/**
- * 娓稿鎻愪氦瀹氬埗闇€姹?
- */
 export const submitVisitorRequest = async (data) => {
     const res = await request('/api/custom/requests/visitor', {
         method: 'POST',
@@ -380,8 +346,6 @@ export const submitVisitorRequest = async (data) => {
     return res.data.id;
 };
 
-/**
- * 鏇存柊瀹氬埗闇€姹傜姸鎬? */
 export const updateCustomRequestStatus = async (id, status) => {
     const statusMap = {
         communicating: 'COMMUNICATING',
@@ -399,20 +363,14 @@ export const updateCustomRequestStatus = async (id, status) => {
     }
 };
 
-/**
- * 鑾峰彇瀹氬埗璁㈠崟鍒楄〃
- */
 export const getCustomOrders = async () => {
     const res = await request('/api/custom/orders');
     if (res.code !== 200) {
-        throw new Error(res.message || '鑾峰彇瀹氬埗璁㈠崟澶辫触');
+        throw new Error(res.message || '获取定制订单失败');
     }
     return res.data || [];
 };
 
-/**
- * 消费者确认定制订单收货
- */
 export const markCustomOrderDelivered = async (orderId, afterSaleDays = 7) => {
     const res = await request(`/api/custom/orders/${orderId}/delivered`, {
         method: 'PUT',
@@ -421,48 +379,37 @@ export const markCustomOrderDelivered = async (orderId, afterSaleDays = 7) => {
     return res.data;
 };
 
-/**
- * 鏇存柊瀹氬埗璁㈠崟闃舵
- */
 export const updateCustomOrderStage = async (orderId, stage, subStatus) => {
     const res = await request(`/api/custom/orders/${orderId}/stage`, {
         method: 'PUT',
         body: JSON.stringify({ stage, subStatus }),
     });
     if (res.code !== 200) {
-        throw new Error(res.message || '鏇存柊瀹氬埗璁㈠崟闃舵澶辫触');
+        throw new Error(res.message || '更新定制订单阶段失败');
     }
     return res.data;
 };
 
-/**
- * 鍖犱汉/涔板绛剧讲鍒朵綔纭
- */
 export const signCustomOrder = async (orderId) => {
     const res = await request(`/api/custom/orders/${orderId}/sign`, {
         method: 'PUT',
     });
     if (res.code !== 200) {
-        throw new Error(res.message || '绛剧讲澶辫触');
+        throw new Error(res.message || '签收失败');
     }
     return res.data;
 };
 
-/**
- * 鏇存柊瀹氬埗璁㈠崟鐗╂祦
- */
 export const updateCustomOrderLogistics = async (orderId, logistics) => {
     const res = await request(`/api/custom/orders/${orderId}/logistics`, {
         method: 'PUT',
         body: JSON.stringify(logistics),
     });
     if (res.code !== 200) {
-        throw new Error(res.message || '鏇存柊鐗╂祦澶辫触');
+        throw new Error(res.message || '更新物流失败');
     }
     return res.data;
 };
-
-// ========== 社区模块 ==========
 
 export const getCommunityPosts = async (params = {}) => {
     const queryParams = new URLSearchParams();
@@ -507,11 +454,39 @@ export const deleteCommunityPost = async (postId) => {
     }
 };
 
-// ========== 鐢ㄦ埛妯″潡 ==========
+export const togglePostLike = async (postId) => {
+    const res = await request(`/api/posts/${postId}/like`, {
+        method: 'POST',
+    });
+    if (res.code !== 200) {
+        throw new Error(res.message || '点赞失败');
+    }
+    return res.data; // true表示已点赞，false表示已取消
+};
 
-/**
- * 鑾峰彇鐑棬鍖犱汉
- */
+export const recordProductView = async (productId) => {
+    await request(`/api/ai/views/${productId}`, {
+        method: 'POST',
+    });
+};
+
+export const getFavoriteProducts = async () => {
+    const res = await request('/api/ai/favorites');
+    return res.data || [];
+};
+
+export const addFavoriteProduct = async (productId) => {
+    await request(`/api/ai/favorites/${productId}`, {
+        method: 'POST',
+    });
+};
+
+export const removeFavoriteProduct = async (productId) => {
+    await request(`/api/ai/favorites/${productId}`, {
+        method: 'DELETE',
+    });
+};
+
 export const getPopularArtisans = async () => {
     const res = await request('/api/users/artisans/popular');
     return (res.data || []).map((artisan) => ({
@@ -520,27 +495,16 @@ export const getPopularArtisans = async () => {
     }));
 };
 
-// ========== 绠＄悊鍚庡彴妯″潡 ==========
-
-/**
- * 鑾峰彇绠＄悊鍚庡彴缁熻鏁版嵁
- */
 export const getAdminStats = async () => {
     const res = await request('/api/admin/stats');
     return res.data;
 };
 
-/**
- * 鑾峰彇鐢ㄦ埛鍒楄〃(绠＄悊鍛?
- */
 export const getUsers = async () => {
     const res = await request('/api/admin/users');
     return res.data;
 };
 
-/**
- * 鏇存柊鐢ㄦ埛鐘舵€?
- */
 export const updateUserStatus = async (userId, status) => {
     await request(`/api/admin/users/${userId}/status`, {
         method: 'PUT',
@@ -548,17 +512,11 @@ export const updateUserStatus = async (userId, status) => {
     });
 };
 
-/**
- * 鑾峰彇寰呭鏍稿尃浜?
- */
 export const getPendingArtisans = async () => {
     const res = await request('/api/admin/pending-artisans');
     return res.data;
 };
 
-/**
- * 瀹℃牳鍖犱汉
- */
 export const verifyArtisan = async (artisanId, approved) => {
     await request(`/api/admin/artisans/${artisanId}/verify`, {
         method: 'PUT',
@@ -566,18 +524,12 @@ export const verifyArtisan = async (artisanId, approved) => {
     });
 };
 
-/**
- * 閫€娆捐鍗?
- */
 export const refundOrder = async (orderId) => {
     await request(`/api/orders/${orderId}/refund`, {
         method: 'PUT',
     });
 };
 
-/**
- * 鑾峰彇鎵€鏈夊晢鍝?绠＄悊鍛橈紝鍚笅鏋?
- */
 export const getAllProductsAdmin = async (page = 0, size = 20) => {
     const res = await request(`/api/admin/products?page=${page}&size=${size}`);
     const data = res.data || {};
@@ -587,9 +539,6 @@ export const getAllProductsAdmin = async (page = 0, size = 20) => {
     };
 };
 
-/**
- * 鏇存柊鍟嗗搧鐘舵€?绠＄悊鍛?
- */
 export const updateProductStatus = async (productId, status) => {
     await request(`/api/admin/products/${productId}/status`, {
         method: 'PUT',
@@ -597,60 +546,102 @@ export const updateProductStatus = async (productId, status) => {
     });
 };
 
-/**
- * 鍖犱汉涓婃灦鏂板晢鍝?
- */
+export const getAdminCommunityPosts = async (status = 'all') => {
+    const suffix = status && status !== 'all' ? `?status=${status}` : '';
+    const res = await request(`/api/admin/posts${suffix}`);
+    return (res.data || []).map((post) => ({
+        ...post,
+        artisanAvatar: resolveImageUrl(post?.artisanAvatar || ''),
+        images: toImageArray(post?.images),
+    }));
+};
+
+export const reviewCommunityPost = async (postId, payload) => {
+    const res = await request(`/api/admin/posts/${postId}/review`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+    });
+    if (res.code !== 200 || !res.data) {
+        throw new Error(res.message || '审核帖子失败');
+    }
+    return res.data;
+};
+
 export const createProduct = async (data) => {
     const res = await request('/api/products', {
         method: 'POST',
         body: JSON.stringify(data),
     });
     if (res.code !== 200 || !res.data) {
-        throw new Error(res.message || '涓婃灦鍟嗗搧澶辫触');
+        throw new Error(res.message || '上架商品失败');
     }
     return res.data;
 };
 
-/**
- * 鑾峰彇褰撳墠鍖犱汉鑷繁鐨勫晢鍝佸垪琛?
- */
+export const uploadProductImages = async (files) => {
+    const formData = new FormData();
+    for (const file of files || []) {
+        formData.append('files', file);
+    }
+    const res = await request('/api/files/products', {
+        method: 'POST',
+        body: formData,
+    });
+    if (res.code !== 200 || !Array.isArray(res.data)) {
+        throw new Error(res.message || '上传商品图片失败');
+    }
+    return res.data.map((item) => resolveImageUrl(item?.url || ''));
+};
+
+export const uploadCommunityImages = async (files) => {
+    const formData = new FormData();
+    for (const file of files || []) {
+        formData.append('files', file);
+    }
+    const res = await request('/api/files/community', {
+        method: 'POST',
+        body: formData,
+    });
+    if (res.code !== 200 || !Array.isArray(res.data)) {
+        throw new Error(res.message || '上传社区图片失败');
+    }
+    return res.data.map((item) => resolveImageUrl(item?.url || ''));
+};
+
 export const getMyProducts = async () => {
     const res = await request('/api/products/my');
     if (res.code !== 200) {
-        throw new Error(res.message || '鑾峰彇鍟嗗搧鍒楄〃澶辫触');
+        throw new Error(res.message || '获取商品列表失败');
     }
     return (res.data || []).map(normalizeProduct);
 };
 
-// ============ 鑱婂ぉ娑堟伅 API ============
-
-/**
- * 鑾峰彇鑱婂ぉ鐨勪細璇濆垪琛?
- */
 export const getChatConversations = async (requirementId) => {
     const res = await request(`/api/chat/${requirementId}/conversations`);
     if (res.code !== 200) {
-        throw new Error(res.message || '鑾峰彇浼氳瘽鍒楄〃澶辫触');
+        throw new Error(res.message || '获取会话列表失败');
     }
     return res.data || [];
 };
 
-/**
- * 鑾峰彇鑱婂ぉ璁板綍
- */
+export const getChatInbox = async () => {
+    const res = await request('/api/chat/inbox');
+    if (res.code !== 200) {
+        throw new Error(res.message || '获取消息列表失败');
+    }
+    return res.data || [];
+};
+
 export const getChatMessages = async (requirementId, artisanId) => {
     let url = `/api/chat/${requirementId}/messages`;
     if (artisanId) url += `?artisanId=${artisanId}`;
     const res = await request(url);
     if (res.code !== 200) {
-        throw new Error(res.message || '鑾峰彇鑱婂ぉ璁板綍澶辫触');
+        throw new Error(res.message || '获取聊天记录失败');
     }
     return res.data || [];
 };
 
-/**
- * 鍙戦€佽亰澶╂秷鎭?
- */
 export const sendChatMessage = async (requirementId, data) => {
     const res = await request(`/api/chat/${requirementId}/messages`, {
         method: 'POST',
@@ -662,9 +653,6 @@ export const sendChatMessage = async (requirementId, data) => {
     return res.data;
 };
 
-/**
- * 鏍囪鑱婂ぉ璁板綍涓哄凡璇?
- */
 export const markChatAsRead = async (requirementId, artisanId) => {
     let url = `/api/chat/${requirementId}/read`;
     if (artisanId) url += `?artisanId=${artisanId}`;
@@ -672,83 +660,70 @@ export const markChatAsRead = async (requirementId, artisanId) => {
         method: 'PUT',
     });
     if (res.code !== 200) {
-        throw new Error(res.message || '鏍囪宸茶澶辫触');
+        throw new Error(res.message || '标记已读失败');
     }
     return res;
 };
 
-// ============ 璁捐鏂规 API ============
-
-/**
- * 鍖犱汉鎻愪氦璁捐鏂规
- */
 export const submitProposal = async (requirementId, data) => {
     const res = await request(`/api/custom/requests/${requirementId}/proposals`, {
         method: 'POST',
         body: JSON.stringify(data),
     });
     if (res.code !== 200 || !res.data) {
-        throw new Error(res.message || '鎻愪氦鏂规澶辫触');
+        throw new Error(res.message || '提交方案失败');
     }
     return res.data;
 };
 
-/**
- * 鑾峰彇鏂规鍒楄〃
- */
 export const getProposals = async (requirementId, artisanId) => {
     let url = `/api/custom/requests/${requirementId}/proposals`;
     if (artisanId) url += `?artisanId=${artisanId}`;
     const res = await request(url);
     if (res.code !== 200) {
-        throw new Error(res.message || '鑾峰彇鏂规澶辫触');
+        throw new Error(res.message || '获取方案失败');
     }
     return res.data || [];
 };
 
-/**
- * 娑堣垂鑰呮帴鍙楁柟妗?
- */
 export const acceptProposal = async (proposalId) => {
     const res = await request(`/api/custom/proposals/${proposalId}/accept`, {
         method: 'PUT',
     });
     if (res.code !== 200) {
-        throw new Error(res.message || '鎿嶄綔澶辫触');
+        throw new Error(res.message || '操作失败');
     }
 };
 
-/**
- * 娑堣垂鑰呮嫆缁濇柟妗?
- */
 export const rejectProposal = async (proposalId) => {
     const res = await request(`/api/custom/proposals/${proposalId}/reject`, {
         method: 'PUT',
     });
     if (res.code !== 200) {
-        throw new Error(res.message || '鎿嶄綔澶辫触');
+        throw new Error(res.message || '操作失败');
     }
 };
 
-// ========== AI 鎺ㄨ崘妯″潡 ==========
-
-/**
- * AI 鏅鸿兘鎺ㄨ崘鍖犱汉
- */
 export const getAiRecommendation = async (requirement) => {
     const res = await request('/api/ai/recommend', {
         method: 'POST',
-        body: JSON.stringify({ requirement }),
+        body: JSON.stringify({ requirement: requirement || '' }),
     });
     if (res.code === 200 && res.data) {
-        return res.data;
+        return {
+            ...res.data,
+            productRecommendations: Array.isArray(res.data.productRecommendations)
+                ? res.data.productRecommendations.map((item) => ({
+                    ...item,
+                    image: resolveImageUrl(item?.image || ''),
+                    artisanAvatar: resolveImageUrl(item?.artisanAvatar || ''),
+                }))
+                : [],
+        };
     }
-    throw new Error(res.message || 'AI 鎺ㄨ崘澶辫触');
+    throw new Error(res.message || 'AI 推荐失败');
 };
 
-/**
- * 鏈湴瀵诲尃鍖归厤
- */
 export const matchArtisan = async (requirement) => {
     const res = await request('/api/artisan/match', {
         method: 'POST',
@@ -757,24 +732,377 @@ export const matchArtisan = async (requirement) => {
     if (res.code === 200 && res.data) {
         return res.data;
     }
-    throw new Error(res.message || '鑾峰彇鍖归厤鍖犱汉澶辫触');
+    throw new Error(res.message || '获取匹配匠人失败');
 };
 
-/**
- * 宸茬櫥褰曟秷璐硅€呯敵璇锋垚涓烘墜宸ヨ壓浜?
- */
 export const applyArtisan = async (data) => {
     const res = await request('/api/user/apply-artisan', {
         method: 'POST',
         body: JSON.stringify(data),
     });
     if (res.code !== 200) {
-        throw new Error(res.message || '鎻愪氦鐢宠澶辫触');
+        throw new Error(res.message || '提交申请失败');
     }
     return res.data;
 };
 
-// 瀵煎嚭榛樿瀵硅薄(鍏煎鍘熸湁瀵煎叆鏂瑰紡)
+// ============ 广告位API ============
+
+/**
+ * 根据位置编码获取广告内容(前端展示)
+ * @param {string} positionCode - 位置编码(如 HOME_BANNER, HOME_RECOMMEND)
+ */
+export const getAdContentsByCode = async (positionCode) => {
+    const res = await request(`/api/ads/position/${positionCode}`);
+    return (res.data || []).map((item) => ({
+        ...item,
+        imageUrl: resolveImageUrl(item?.imageUrl || ''),
+    }));
+};
+
+/**
+ * 批量获取多个广告位的内容
+ * @param {string[]} positionCodes - 位置编码数组
+ */
+export const getAdContentsBatch = async (positionCodes) => {
+    const res = await request('/api/ads/batch', {
+        method: 'POST',
+        body: JSON.stringify(positionCodes),
+    });
+    const result = res.data || {};
+    Object.keys(result).forEach((key) => {
+        result[key] = (result[key] || []).map((item) => ({
+            ...item,
+            imageUrl: resolveImageUrl(item?.imageUrl || ''),
+        }));
+    });
+    return result;
+};
+
+/**
+ * 获取所有启用的广告位
+ */
+export const getEnabledAdPositions = async () => {
+    const res = await request('/api/ads/positions');
+    return res.data || [];
+};
+
+// ============ 广告位管理API(后台管理) ============
+
+/**
+ * 分页获取广告位列表
+ */
+export const getAdPositions = async (params = {}) => {
+    const queryParams = new URLSearchParams();
+    if (params.keyword) queryParams.append('keyword', params.keyword);
+    queryParams.append('page', (params.page ?? 0).toString());
+    queryParams.append('size', (params.size ?? 10).toString());
+    const res = await request(`/api/admin/ads/positions?${queryParams}`);
+    return res.data || {};
+};
+
+/**
+ * 获取广告位详情
+ */
+export const getAdPositionById = async (id) => {
+    const res = await request(`/api/admin/ads/positions/${id}`);
+    return res.data;
+};
+
+/**
+ * 创建广告位
+ */
+export const createAdPosition = async (data) => {
+    const res = await request('/api/admin/ads/positions', {
+        method: 'POST',
+        body: JSON.stringify(data),
+    });
+    if (res.code !== 200 || !res.data) {
+        throw new Error(res.message || '创建广告位失败');
+    }
+    return res.data;
+};
+
+/**
+ * 更新广告位
+ */
+export const updateAdPosition = async (id, data) => {
+    const res = await request(`/api/admin/ads/positions/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(data),
+    });
+    if (res.code !== 200 || !res.data) {
+        throw new Error(res.message || '更新广告位失败');
+    }
+    return res.data;
+};
+
+/**
+ * 删除广告位
+ */
+export const deleteAdPosition = async (id) => {
+    const res = await request(`/api/admin/ads/positions/${id}`, {
+        method: 'DELETE',
+    });
+    if (res.code !== 200) {
+        throw new Error(res.message || '删除广告位失败');
+    }
+};
+
+/**
+ * 更新广告位状态
+ */
+export const updateAdPositionStatus = async (id, status) => {
+    const res = await request(`/api/admin/ads/positions/${id}/status`, {
+        method: 'PUT',
+        body: JSON.stringify({ status }),
+    });
+    if (res.code !== 200) {
+        throw new Error(res.message || '更新状态失败');
+    }
+};
+
+/**
+ * 分页获取广告内容列表
+ */
+export const getAdContents = async (params = {}) => {
+    const queryParams = new URLSearchParams();
+    if (params.positionId != null) queryParams.append('positionId', params.positionId);
+    if (params.status != null) queryParams.append('status', params.status);
+    if (params.keyword) queryParams.append('keyword', params.keyword);
+    queryParams.append('page', (params.page ?? 0).toString());
+    queryParams.append('size', (params.size ?? 10).toString());
+    const res = await request(`/api/admin/ads/contents?${queryParams}`);
+    const data = res.data || {};
+    return {
+        ...data,
+        content: Array.isArray(data.content) ? data.content.map((item) => ({
+            ...item,
+            imageUrl: resolveImageUrl(item?.imageUrl || ''),
+        })) : [],
+    };
+};
+
+/**
+ * 获取广告位下的所有广告内容
+ */
+export const getAdContentsByPositionId = async (positionId) => {
+    const res = await request(`/api/admin/ads/contents/by-position/${positionId}`);
+    return (res.data || []).map((item) => ({
+        ...item,
+        imageUrl: resolveImageUrl(item?.imageUrl || ''),
+    }));
+};
+
+/**
+ * 获取广告内容详情
+ */
+export const getAdContentById = async (id) => {
+    const res = await request(`/api/admin/ads/contents/${id}`);
+    if (res.data) {
+        res.data.imageUrl = resolveImageUrl(res.data.imageUrl || '');
+    }
+    return res.data;
+};
+
+/**
+ * 创建广告内容
+ */
+export const createAdContent = async (data) => {
+    const res = await request('/api/admin/ads/contents', {
+        method: 'POST',
+        body: JSON.stringify(data),
+    });
+    if (res.code !== 200 || !res.data) {
+        throw new Error(res.message || '创建广告内容失败');
+    }
+    return res.data;
+};
+
+/**
+ * 更新广告内容
+ */
+export const updateAdContent = async (id, data) => {
+    const res = await request(`/api/admin/ads/contents/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(data),
+    });
+    if (res.code !== 200 || !res.data) {
+        throw new Error(res.message || '更新广告内容失败');
+    }
+    return res.data;
+};
+
+/**
+ * 删除广告内容
+ */
+export const deleteAdContent = async (id) => {
+    const res = await request(`/api/admin/ads/contents/${id}`, {
+        method: 'DELETE',
+    });
+    if (res.code !== 200) {
+        throw new Error(res.message || '删除广告内容失败');
+    }
+};
+
+/**
+ * 更新广告内容状态
+ */
+export const updateAdContentStatus = async (id, status) => {
+    const res = await request(`/api/admin/ads/contents/${id}/status`, {
+        method: 'PUT',
+        body: JSON.stringify({ status }),
+    });
+    if (res.code !== 200) {
+        throw new Error(res.message || '更新状态失败');
+    }
+};
+
+/**
+ * 上传广告图片
+ */
+export const uploadAdImage = async (file) => {
+    const formData = new FormData();
+    formData.append('files', file);
+    const res = await request('/api/files/products', {
+        method: 'POST',
+        body: formData,
+    });
+    if (res.code !== 200 || !Array.isArray(res.data) || res.data.length === 0) {
+        throw new Error(res.message || '上传图片失败');
+    }
+    return resolveImageUrl(res.data[0]?.url || '');
+};
+
+// ============ 分类管理API ============
+
+export const getAdminCategories = async () => {
+    const res = await request('/api/admin/categories');
+    return res.data;
+};
+
+export const createCategory = async (data) => {
+    const res = await request('/api/admin/categories', {
+        method: 'POST',
+        body: JSON.stringify(data),
+    });
+    return res.data;
+};
+
+export const updateCategory = async (id, data) => {
+    const res = await request(`/api/admin/categories/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(data),
+    });
+    return res.data;
+};
+
+export const deleteCategory = async (id) => {
+    const res = await request(`/api/admin/categories/${id}`, {
+        method: 'DELETE',
+    });
+    return res.data;
+};
+
+export const updateCategorySort = async (id, sortOrder) => {
+    const res = await request(`/api/admin/categories/${id}/sort`, {
+        method: 'PUT',
+        body: JSON.stringify({ sortOrder }),
+    });
+    return res.data;
+};
+
+// ============ 标签管理API ============
+
+export const getAdminTags = async () => {
+    const res = await request('/api/admin/tags');
+    return res.data;
+};
+
+export const getAdminTagsPage = async (params) => {
+    const query = new URLSearchParams(params).toString();
+    const res = await request(`/api/admin/tags/page?${query}`);
+    return res.data;
+};
+
+export const createTag = async (data) => {
+    const res = await request('/api/admin/tags', {
+        method: 'POST',
+        body: JSON.stringify(data),
+    });
+    return res.data;
+};
+
+export const updateTag = async (id, data) => {
+    const res = await request(`/api/admin/tags/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(data),
+    });
+    return res.data;
+};
+
+export const deleteTag = async (id) => {
+    const res = await request(`/api/admin/tags/${id}`, {
+        method: 'DELETE',
+    });
+    return res.data;
+};
+
+export const mergeTags = async (targetId, sourceIds) => {
+    const res = await request('/api/admin/tags/merge', {
+        method: 'POST',
+        body: JSON.stringify({ targetId, sourceIds }),
+    });
+    return res.data;
+};
+
+export const updateTagStatus = async (id, status) => {
+    const res = await request(`/api/admin/tags/${id}/status`, {
+        method: 'PUT',
+        body: JSON.stringify({ status }),
+    });
+    return res.data;
+};
+
+// ============ 财务管理API ============
+
+export const getFinanceTransactions = async (params) => {
+    const query = new URLSearchParams(params).toString();
+    const res = await request(`/api/admin/finance/transactions?${query}`);
+    return res.data;
+};
+
+export const getSettlements = async (params) => {
+    const query = new URLSearchParams(params).toString();
+    const res = await request(`/api/admin/finance/settlements?${query}`);
+    return res.data;
+};
+
+export const getPendingArtisansForSettlement = async () => {
+    const res = await request('/api/admin/finance/settlements/pending-artisans');
+    return res.data;
+};
+
+export const createSettlement = async (data) => {
+    const res = await request('/api/admin/finance/settlements', {
+        method: 'POST',
+        body: JSON.stringify(data),
+    });
+    return res.data;
+};
+
+export const confirmSettlement = async (id) => {
+    const res = await request(`/api/admin/finance/settlements/${id}/confirm`, {
+        method: 'PUT',
+    });
+    return res.data;
+};
+
+export const getFinanceOverview = async () => {
+    const res = await request('/api/admin/finance/overview');
+    return res.data;
+};
+
 export default {
     login,
     adminLogin,
@@ -784,12 +1112,19 @@ export default {
     getProducts,
     getProductById,
     getCategories,
+    getProductFilters,
     getCart,
     addToCart,
     updateCartItem,
     removeFromCart,
+    getAddresses,
+    createAddress,
+    updateAddress,
+    setDefaultAddress,
+    deleteAddress,
     getOrders,
     createOrder,
+    prepareOrderPayment,
     payOrder,
     shipOrder,
     confirmOrder,
@@ -807,6 +1142,11 @@ export default {
     publishCommunityPost,
     updateCommunityPost,
     deleteCommunityPost,
+    togglePostLike,
+    recordProductView,
+    getFavoriteProducts,
+    addFavoriteProduct,
+    removeFavoriteProduct,
     getPopularArtisans,
     getAdminStats,
     getUsers,
@@ -816,9 +1156,14 @@ export default {
     refundOrder,
     getAllProductsAdmin,
     updateProductStatus,
+    getAdminCommunityPosts,
+    reviewCommunityPost,
     createProduct,
+    uploadProductImages,
+    uploadCommunityImages,
     getMyProducts,
     getChatConversations,
+    getChatInbox,
     getChatMessages,
     sendChatMessage,
     submitProposal,
@@ -827,4 +1172,45 @@ export default {
     rejectProposal,
     getAiRecommendation,
     markChatAsRead,
+    // 广告位API
+    getAdContentsByCode,
+    getAdContentsBatch,
+    getEnabledAdPositions,
+    getAdPositions,
+    getAdPositionById,
+    createAdPosition,
+    updateAdPosition,
+    deleteAdPosition,
+    updateAdPositionStatus,
+    getAdContents,
+    getAdContentsByPositionId,
+    getAdContentById,
+    createAdContent,
+    updateAdContent,
+    deleteAdContent,
+    updateAdContentStatus,
+    uploadAdImage,
+    // 分类管理API
+    getAdminCategories,
+    createCategory,
+    updateCategory,
+    deleteCategory,
+    updateCategorySort,
+    // 标签管理API
+    getAdminTags,
+    getAdminTagsPage,
+    createTag,
+    updateTag,
+    deleteTag,
+    mergeTags,
+    updateTagStatus,
+    // 财务管理API
+    getFinanceTransactions,
+    getSettlements,
+    getPendingArtisansForSettlement,
+    createSettlement,
+    confirmSettlement,
+    getFinanceOverview,
 };
+
+

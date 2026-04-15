@@ -53,14 +53,23 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
      * 综合筛选查询
      */
     @Query("SELECT p FROM Product p WHERE p.status = 1 AND p.isDeleted = 0 " +
+            "AND (:artisanId IS NULL OR p.artisanId = :artisanId) " +
             "AND (:categoryId IS NULL OR p.categoryId = :categoryId) " +
-            "AND (:keyword IS NULL OR p.name LIKE %:keyword% OR p.subTitle LIKE %:keyword%) " +
+            "AND (:keyword IS NULL OR p.name LIKE %:keyword% OR p.subTitle LIKE %:keyword% " +
+            "     OR p.materialJson LIKE %:keyword% OR p.tagsJson LIKE %:keyword% OR p.style LIKE %:keyword%) " +
             "AND (:minPrice IS NULL OR p.priceMin >= :minPrice) " +
-            "AND (:maxPrice IS NULL OR p.priceMin <= :maxPrice)")
-    Page<Product> findWithFilters(@Param("categoryId") Long categoryId,
+            "AND (:maxPrice IS NULL OR p.priceMin <= :maxPrice) " +
+            "AND (:material IS NULL OR p.materialJson LIKE %:material%) " +
+            "AND (:style IS NULL OR LOWER(p.style) = LOWER(:style)) " +
+            "AND (:tag IS NULL OR p.tagsJson LIKE %:tag%)")
+    Page<Product> findWithFilters(@Param("artisanId") Long artisanId,
+            @Param("categoryId") Long categoryId,
             @Param("keyword") String keyword,
             @Param("minPrice") BigDecimal minPrice,
             @Param("maxPrice") BigDecimal maxPrice,
+            @Param("material") String material,
+            @Param("style") String style,
+            @Param("tag") String tag,
             Pageable pageable);
 
     /**

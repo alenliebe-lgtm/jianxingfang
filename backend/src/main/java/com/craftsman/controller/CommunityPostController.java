@@ -30,8 +30,16 @@ public class CommunityPostController {
 
     @GetMapping
     public ApiResponse<List<CommunityPostService.CommunityPostDTO>> getPosts(
-            @RequestParam(required = false) Long artisanId) {
-        return ApiResponse.success(communityPostService.getPosts(artisanId));
+            @RequestParam(required = false) Long artisanId,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        User viewer = null;
+        if (userDetails != null) {
+            viewer = getCurrentUser(userDetails);
+        }
+        return ApiResponse.success(communityPostService.getPosts(
+                artisanId,
+                viewer != null ? viewer.getId() : null,
+                viewer != null ? viewer.getRoleName() : null));
     }
 
     @PostMapping
@@ -69,6 +77,41 @@ public class CommunityPostController {
             User user = getCurrentUser(userDetails);
             communityPostService.deletePost(id, user.getId(), user.getRoleName());
             return ApiResponse.success("Post deleted");
+        } catch (Exception e) {
+            return ApiResponse.error(e.getMessage());
+        }
+    }
+
+    /**
+     * 切换帖子点赞状态
+     */
+    @PostMapping("/{id}/like")
+    public ApiResponse<Boolean> toggleLike(
+            @PathVariable Long id,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        try {
+            User user = getCurrentUser(userDetails);
+            boolean liked = communityPostService.toggleLike(id, user.getId());
+            return ApiResponse.success(liked);
+        } catch (Exception e) {
+            return ApiResponse.error(e.getMessage());
+        }
+    }
+
+    /**
+     * 查询帖子点赞状态
+     */
+    @GetMapping("/{id}/like")
+    public ApiResponse<Boolean> getLikeStatus(
+            @PathVariable Long id,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        if (userDetails == null) {
+            return ApiResponse.success(false);
+        }
+        try {
+            User user = getCurrentUser(userDetails);
+            boolean liked = communityPostService.isLiked(id, user.getId());
+            return ApiResponse.success(liked);
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }

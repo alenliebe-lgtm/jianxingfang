@@ -1,21 +1,30 @@
 <script setup>
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import ChatWindow from './components/ChatWindow.vue'
 import CustomRequestModal from './components/CustomRequestModal.vue'
 import LoginScreen from './components/LoginScreen.vue'
 import CartView from './components/CartView.vue'
 import OrderList from './components/OrderList.vue'
+import PaymentModal from './components/PaymentModal.vue'
 import ArtisanDashboard from './components/ArtisanDashboard.vue'
 import AdminDashboard from './components/AdminDashboard.vue'
 import Marketplace from './components/Marketplace.vue'
+import CommunityFeed from './components/CommunityFeed.vue'
 import ProductDetail from './components/ProductDetail.vue'
 import ArtisanApplyModal from './components/ArtisanApplyModal.vue'
 import {
   getCustomRequests,
   getCart,
   addToCart,
+  addFavoriteProduct,
+  getFavoriteProducts,
+  getProductById,
+  getAddresses,
+  createOrder,
   logout,
-  getChatConversations,
+  getChatInbox,
+  recordProductView,
+  removeFavoriteProduct,
   updateCustomRequestStatus,
 } from './services/apiService.js'
 
@@ -34,12 +43,26 @@ const cartCount = ref(0)
 const isLoadingRequests = ref(false)
 const selectedProduct = ref(null)
 const updatingRequestId = ref(null)
+const marketplaceArtisanFilter = ref(null)
+const communityArtisanFocus = ref(null)
+const preferredArtisanForRequest = ref(null)
+const isBuyNowOpen = ref(false)
+const buyNowProduct = ref(null)
+const buyNowAddresses = ref([])
+const buyNowAddressId = ref('')
+const buyNowQuantity = ref(1)
+const isLoadingBuyNowAddresses = ref(false)
+const isSubmittingBuyNow = ref(false)
+const payingOrder = ref(null)
+const ordersViewKey = ref(0)
+const favoriteProductIds = ref([])
 
 const activeRequestId = ref(undefined)
 const activeArtisanId = ref(undefined)
 const conversations = ref([])
 const isLoadingConversations = ref(false)
 let conversationFetchSeq = 0
+let inboxPollingTimer = null
 
 const showNotification = (message) => {
   notification.value = message
@@ -169,6 +192,11 @@ const syncAuthStateFromStorage = () => {
 
 onMounted(() => {
   syncAuthStateFromStorage()
+  startInboxPolling()
+})
+
+onUnmounted(() => {
+  stopInboxPolling()
 })
 
 const handleLogin = (role, username, userInfo) => {
@@ -182,6 +210,7 @@ const handleLogin = (role, username, userInfo) => {
 }
 
 const handleLogout = () => {
+  stopInboxPolling()
   logout()
   sessionStorage.removeItem(AUTH_USER_KEY)
   localStorage.removeItem(AUTH_USER_KEY)
@@ -194,6 +223,11 @@ const handleLogout = () => {
   activeRequestId.value = undefined
   activeArtisanId.value = undefined
   conversations.value = []
+  marketplaceArtisanFilter.value = null
+  communityArtisanFocus.value = null
+  preferredArtisanForRequest.value = null
+  selectedProduct.value = null
+  favoriteProductIds.value = []
 }
 
 const updateCartCount = async () => {
@@ -207,6 +241,21 @@ const updateCartCount = async () => {
     cartCount.value = (cart || []).reduce((sum, item) => sum + item.quantity, 0)
   } catch (error) {
     console.error('获取购物车失败', error)
+  }
+}
+
+const loadFavoriteProducts = async () => {
+  if (userRole.value !== 'consumer' || !isLoggedIn.value) {
+    favoriteProductIds.value = []
+    return
+  }
+
+  try {
+    const ids = await getFavoriteProducts()
+    favoriteProductIds.value = (ids || []).map((id) => String(id))
+  } catch (error) {
+    console.error('获取收藏列表失败', error)
+    favoriteProductIds.value = []
   }
 }
 
@@ -233,18 +282,47 @@ const fetchRequests = async () => {
   }
 }
 
-const fetchConversations = async (requestId) => {
-  if (!requestId) return
+const resolveConversationSelection = (items) => {
+  if (!Array.isArray(items) || items.length === 0) return null
+
+  if (activeRequestId.value) {
+    const currentMatch = items.find((item) =>
+      String(item.requirementId) === String(activeRequestId.value)
+      && String(item.artisanId) === String(activeArtisanId.value || ''),
+    )
+    if (currentMatch) return currentMatch
+
+    const requestMatch = items.find((item) => String(item.requirementId) === String(activeRequestId.value))
+    if (requestMatch) return requestMatch
+  }
+
+  if (currentView.value === 'chat') {
+    return items[0]
+  }
+
+  return null
+}
+
+const applyConversationSelection = (conversation) => {
+  if (!conversation) return
+  activeRequestId.value = conversation.requirementId
+  activeArtisanId.value = conversation.artisanId
+}
+
+const fetchConversations = async () => {
   const seq = ++conversationFetchSeq
   isLoadingConversations.value = true
   try {
-    const data = await getChatConversations(requestId)
-    if (seq !== conversationFetchSeq || String(activeRequestId.value || '') !== String(requestId || '')) return
+    const data = await getChatInbox()
+    if (seq !== conversationFetchSeq) return
     conversations.value = data || []
-    if (conversations.value.length > 0 && !activeArtisanId.value) {
-      activeArtisanId.value = conversations.value[0].artisanId
-    } else if (conversations.value.length === 0) {
+
+    const selectedConversation = resolveConversationSelection(conversations.value)
+    if (selectedConversation) {
+      applyConversationSelection(selectedConversation)
+    } else if (conversations.value.length === 0 && currentView.value === 'chat') {
       activeArtisanId.value = undefined
+      activeRequestId.value = undefined
     }
   } catch (error) {
     if (seq !== conversationFetchSeq) return
@@ -256,10 +334,40 @@ const fetchConversations = async (requestId) => {
   }
 }
 
+const totalUnreadCount = computed(() =>
+  conversations.value.reduce((sum, item) => sum + Number(item?.unreadCount || 0), 0),
+)
+
+const stopInboxPolling = () => {
+  if (inboxPollingTimer) {
+    clearInterval(inboxPollingTimer)
+    inboxPollingTimer = null
+  }
+}
+
+const startInboxPolling = () => {
+  stopInboxPolling()
+  if (!isLoggedIn.value || !['consumer', 'artisan'].includes(userRole.value)) return
+  inboxPollingTimer = setInterval(() => {
+    fetchConversations()
+  }, 8000)
+}
+
+
 watch([isLoggedIn, userRole], () => {
   if (isLoggedIn.value && userRole.value === 'consumer') {
     updateCartCount()
+    loadFavoriteProducts()
   }
+  if (isLoggedIn.value && ['consumer', 'artisan'].includes(userRole.value)) {
+    fetchConversations()
+  } else {
+    conversations.value = []
+    activeRequestId.value = undefined
+    activeArtisanId.value = undefined
+    favoriteProductIds.value = []
+  }
+  startInboxPolling()
 })
 
 watch([currentView, userRole, activeRequestId], () => {
@@ -269,16 +377,19 @@ watch([currentView, userRole, activeRequestId], () => {
   if (currentView.value !== 'cart' && userRole.value === 'consumer') {
     updateCartCount()
   }
-  if (currentView.value === 'chat' && activeRequestId.value) {
-    fetchConversations(activeRequestId.value)
+  if (currentView.value === 'chat') {
+    fetchConversations()
   }
 })
 
 const handleOpenChat = (requestId) => {
   activeRequestId.value = requestId
-  activeArtisanId.value = undefined
-  conversations.value = []
   currentView.value = 'chat'
+  fetchConversations()
+}
+
+const handleConversationUpdated = () => {
+  fetchConversations()
 }
 
 const handleAddToCart = async (product) => {
@@ -305,17 +416,245 @@ const handleAddToCart = async (product) => {
   }
 }
 
-const handleProductClick = (product) => {
-  selectedProduct.value = product
-  currentView.value = 'product-detail'
+const handleProductClick = async (product) => {
+  const productId = product?.id || product?.productId
+  if (!productId) {
+    showNotification('商品信息异常，无法打开详情')
+    return
+  }
+
+  try {
+    const detail = await getProductById(productId)
+    selectedProduct.value = detail
+    currentView.value = 'product-detail'
+
+    if (userRole.value === 'consumer') {
+      try {
+        await recordProductView(productId)
+      } catch (error) {
+        console.error('记录浏览行为失败', error)
+      }
+    }
+  } catch (error) {
+    console.error('获取商品详情失败', error)
+    showNotification(error.message || '获取商品详情失败')
+  }
 }
 
-const handleCustomizeSimilar = () => {
+const isSelectedProductFavorite = computed(() =>
+  selectedProduct.value?.id != null
+  && favoriteProductIds.value.includes(String(selectedProduct.value.id)),
+)
+
+const handleToggleFavorite = async (product) => {
+  if (userRole.value !== 'consumer') {
+    showNotification('仅消费者可以收藏商品')
+    return
+  }
+
+  const productId = product?.id || product?.productId
+  if (!productId) {
+    showNotification('商品信息异常，无法收藏')
+    return
+  }
+
+  const exists = favoriteProductIds.value.includes(String(productId))
+  try {
+    if (exists) {
+      await removeFavoriteProduct(productId)
+      favoriteProductIds.value = favoriteProductIds.value.filter((id) => id !== String(productId))
+      showNotification('已取消收藏该作品')
+    } else {
+      await addFavoriteProduct(productId)
+      favoriteProductIds.value = [...favoriteProductIds.value, String(productId)]
+      showNotification('已加入收藏，后续推荐会更懂你')
+    }
+  } catch (error) {
+    console.error('更新收藏失败', error)
+    showNotification(error.message || '更新收藏失败')
+  }
+}
+
+const loadBuyNowAddresses = async () => {
+  isLoadingBuyNowAddresses.value = true
+  try {
+    const data = await getAddresses()
+    buyNowAddresses.value = data || []
+    const defaultAddress = buyNowAddresses.value.find((item) => item.isDefault)
+    buyNowAddressId.value = defaultAddress?.id || buyNowAddresses.value[0]?.id || ''
+  } catch (error) {
+    console.error('获取立即购买地址失败', error)
+    buyNowAddresses.value = []
+    buyNowAddressId.value = ''
+    showNotification(error.message || '获取地址失败')
+  } finally {
+    isLoadingBuyNowAddresses.value = false
+  }
+}
+
+const closeBuyNow = () => {
+  isBuyNowOpen.value = false
+  buyNowProduct.value = null
+  buyNowAddresses.value = []
+  buyNowAddressId.value = ''
+  buyNowQuantity.value = 1
+  isLoadingBuyNowAddresses.value = false
+  isSubmittingBuyNow.value = false
+}
+
+const handleBuyNow = async (product) => {
+  if (userRole.value !== 'consumer') {
+    showNotification('当前身份不能直接购买商品')
+    return
+  }
+  if (!product?.id) {
+    showNotification('商品信息异常，无法立即购买')
+    return
+  }
+
+  buyNowProduct.value = product
+  buyNowQuantity.value = 1
+  isBuyNowOpen.value = true
+  await loadBuyNowAddresses()
+}
+
+const changeBuyNowQuantity = (delta) => {
+  const next = Number(buyNowQuantity.value || 1) + delta
+  buyNowQuantity.value = next < 1 ? 1 : next
+}
+
+const handleBuyNowConfirm = async () => {
+  if (!buyNowProduct.value?.id) return
+  if (!buyNowAddressId.value) {
+    showNotification('请先去购物车新增或选择收货地址')
+    return
+  }
+
+  isSubmittingBuyNow.value = true
+  try {
+    const fallbackAmount = Number(buyNowProduct.value?.price || 0) * Number(buyNowQuantity.value || 1)
+    const orders = await createOrder({
+      addressId: buyNowAddressId.value,
+      productId: buyNowProduct.value.id,
+      quantity: buyNowQuantity.value,
+    })
+    const createdOrder = Array.isArray(orders) ? orders[0] : orders
+    closeBuyNow()
+    await handleCheckoutSuccess(Array.isArray(orders) ? orders.length : 0)
+    if (createdOrder?.id) {
+      payingOrder.value = {
+        id: createdOrder.id,
+        amount: Number(createdOrder.totalAmount ?? fallbackAmount),
+      }
+    }
+  } catch (error) {
+    console.error('立即购买失败', error)
+    showNotification(error.message || '立即购买失败')
+  } finally {
+    isSubmittingBuyNow.value = false
+  }
+}
+
+const closePaymentModal = () => {
+  payingOrder.value = null
+}
+
+const handlePaymentSuccess = ({ paymentMethod }) => {
+  payingOrder.value = null
+  ordersViewKey.value += 1
+  const methodLabel = paymentMethod === 'alipay' ? '支付宝' : '微信支付'
+  showNotification(`已通过${methodLabel}完成支付，等待商家发货`)
+}
+
+const normalizeArtisanProfile = (artisan) => {
+  if (!artisan) return null
+
+  if (typeof artisan === 'object') {
+    const id = artisan.id ?? artisan.artisanId
+    if (!id) return null
+    return {
+      id: String(id),
+      name: artisan.name || artisan.artisanName || `匠人 #${id}`,
+      avatar: artisan.avatar || artisan.artisanAvatar || '',
+    }
+  }
+
+  return {
+    id: String(artisan),
+    name: selectedProduct.value?.artisanName || `匠人 #${artisan}`,
+    avatar: selectedProduct.value?.artisanAvatar || '',
+  }
+}
+
+const openCustomRequest = (artisan = null) => {
+  preferredArtisanForRequest.value = normalizeArtisanProfile(artisan)
   isRequestModalOpen.value = true
 }
 
-const handleViewArtisan = (artisanId) => {
-  showNotification(`匠人主页暂未开放，当前匠人 ID: ${artisanId}`)
+const closeCustomRequestModal = () => {
+  isRequestModalOpen.value = false
+  preferredArtisanForRequest.value = null
+}
+
+const handleCustomizeSimilar = () => {
+  if (selectedProduct.value?.artisanId) {
+    openCustomRequest({
+      id: selectedProduct.value.artisanId,
+      name: selectedProduct.value.artisanName,
+      avatar: selectedProduct.value.artisanAvatar,
+    })
+    return
+  }
+  openCustomRequest()
+}
+
+const clearMarketplaceArtisanFilter = () => {
+  marketplaceArtisanFilter.value = null
+}
+
+const handleViewArtisan = (artisan) => {
+  const artisanProfile = normalizeArtisanProfile(artisan)
+  if (!artisanProfile) {
+    showNotification('暂时无法打开匠人商品页')
+    return
+  }
+
+  marketplaceArtisanFilter.value = artisanProfile
+  selectedProduct.value = null
+  currentView.value = 'home'
+  showNotification(`正在查看 ${artisanProfile.name} 的全部商品`)
+}
+
+const clearCommunityArtisanFocus = () => {
+  communityArtisanFocus.value = null
+}
+
+const handleViewArtisanCommunity = (artisan) => {
+  const artisanProfile = normalizeArtisanProfile(artisan)
+  if (!artisanProfile) {
+    showNotification('暂时无法打开该匠人的社区内容')
+    return
+  }
+
+  communityArtisanFocus.value = artisanProfile
+  currentView.value = 'community'
+  showNotification(`正在查看 ${artisanProfile.name} 的社区内容`)
+}
+
+const handleStartCustomRequest = (artisan) => {
+  if (userRole.value === 'artisan' || userRole.value === 'admin') {
+    showNotification('当前身份不能发起定制需求')
+    return
+  }
+
+  const artisanProfile = normalizeArtisanProfile(artisan)
+  if (!artisanProfile) {
+    showNotification('暂时无法锁定该匠人')
+    return
+  }
+
+  openCustomRequest(artisanProfile)
+  showNotification(`已为你锁定匠人 ${artisanProfile.name}`)
 }
 
 const currentUser = computed(() => {
@@ -324,7 +663,7 @@ const currentUser = computed(() => {
     id: loggedInUserInfo.value?.id || 'unknown',
     name: loggedInUserInfo.value?.name || defaultName,
     avatar: loggedInUserInfo.value?.avatar || `https://ui-avatars.com/api/?name=${encodeURIComponent(defaultName)}&background=random`,
-    role: userRole.value === 'artisan' ? 'artisan' : 'user',
+    role: userRole.value === 'artisan' ? 'artisan' : (userRole.value === 'admin' ? 'admin' : 'consumer'),
     status: 'active',
     joinDate: Date.now(),
   }
@@ -349,11 +688,42 @@ const targetUser = computed(() => {
     id: 'chat-target',
     name: '聊天对象',
     avatar: 'https://ui-avatars.com/api/?name=Chat&background=ccc',
-    role: 'user',
+    role: 'consumer',
     status: 'active',
     joinDate: Date.now(),
   }
 })
+
+const activeConversation = computed(() => {
+  if (!activeRequestId.value || conversations.value.length === 0) return null
+
+  const exactMatch = conversations.value.find((item) =>
+    String(item.requirementId) === String(activeRequestId.value)
+    && String(item.artisanId || '') === String(activeArtisanId.value || ''),
+  )
+  if (exactMatch) return exactMatch
+
+  return conversations.value.find((item) => String(item.requirementId) === String(activeRequestId.value)) || null
+})
+
+const canReturnToActiveArtisanCatalog = computed(() =>
+  userRole.value === 'consumer'
+  && activeConversation.value?.targetRole === 'artisan'
+  && Boolean(activeConversation.value?.artisanId || activeArtisanId.value),
+)
+
+const handleReturnToActiveArtisanCatalog = () => {
+  if (!canReturnToActiveArtisanCatalog.value) {
+    showNotification('当前会话没有可返回的匠人商品页')
+    return
+  }
+
+  handleViewArtisan({
+    id: activeConversation.value?.artisanId || activeArtisanId.value,
+    name: activeConversation.value?.targetName,
+    avatar: activeConversation.value?.targetAvatar,
+  })
+}
 
 const navItems = computed(() => {
   const items = []
@@ -367,8 +737,13 @@ const navItems = computed(() => {
     label: userRole.value === 'artisan' ? '定制管理' : '我的定制',
     iconType: 'custom',
   })
+  items.push({
+    view: 'community',
+    label: '社区',
+    iconType: 'community',
+  })
   if (userRole.value === 'consumer' || userRole.value === 'artisan') {
-    items.push({ view: 'chat', label: '消息', iconType: 'chat' })
+    items.push({ view: 'chat', label: '消息', iconType: 'chat', badge: totalUnreadCount.value })
   }
   if (userRole.value !== 'visitor') {
     items.push({ view: 'orders', label: '订单', iconType: 'orders' })
@@ -418,14 +793,32 @@ const handleAdvanceStage = async (request) => {
     showNotification(`阶段已更新为：${nextStage}`)
   } catch (error) {
     console.error('更新定制阶段失败', error)
-    showNotification(error.message || '阶段更新失败')
+    showNotification(error.message || '更新定制阶段失败')
   } finally {
     updatingRequestId.value = null
   }
 }
 
-const handleRequestSuccess = () => {
-  showNotification(userRole.value === 'visitor' ? '需求已提交，匠人会尽快联系你' : '需求提交成功')
+const handleRequestSuccess = async (payload) => {
+  const artisanName = payload?.preferredArtisan?.name
+  const requestId = payload?.requestId
+  const preferredArtisanId = payload?.preferredArtisan?.id
+  preferredArtisanForRequest.value = null
+
+  if (artisanName && userRole.value === 'consumer' && requestId && preferredArtisanId) {
+    activeRequestId.value = String(requestId)
+    activeArtisanId.value = String(preferredArtisanId)
+    currentView.value = 'chat'
+    showNotification(`定制需求已发送给 ${artisanName}，正在进入沟通会话`)
+    await fetchConversations()
+    return
+  }
+
+  if (artisanName) {
+    showNotification(`定制需求已发送给 ${artisanName}，可在消息中继续沟通`)
+  } else {
+    showNotification(userRole.value === 'visitor' ? '需求已提交，匠人会尽快联系你' : '需求提交成功')
+  }
   currentView.value = 'custom'
   fetchRequests()
 }
@@ -436,6 +829,7 @@ const handleCheckoutSuccess = async (orderCount = 0) => {
     showNotification(`已按匠人拆分生成 ${orderCount} 个订单，请尽快支付`)
   }
   await updateCartCount()
+  ordersViewKey.value += 1
   currentView.value = 'orders'
 }
 
@@ -472,14 +866,21 @@ const handleCloseChat = () => {
                 v-for="nav in navItems"
                 :key="nav.view"
                 @click="currentView = nav.view"
-                :class="['flex items-center space-x-2 px-4 py-2 rounded-lg transition-all duration-200', isNavActive(nav.view) ? 'bg-artisan-500 text-white shadow-md' : 'text-gray-500 hover:bg-gray-100 hover:text-gray-700']"
+                :class="['relative flex items-center space-x-2 px-4 py-2 rounded-lg transition-all duration-200', isNavActive(nav.view) ? 'bg-artisan-500 text-white shadow-md' : 'text-gray-500 hover:bg-gray-100 hover:text-gray-700']"
               >
                 <svg v-if="nav.iconType === 'market'" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path></svg>
                 <svg v-if="nav.iconType === 'dashboard'" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"></path></svg>
                 <svg v-if="nav.iconType === 'custom'" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path></svg>
+                <svg v-if="nav.iconType === 'community'" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 8h10M7 12h6m-8 8h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path></svg>
                 <svg v-if="nav.iconType === 'chat'" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"></path></svg>
                 <svg v-if="nav.iconType === 'orders'" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01"></path></svg>
                 <span class="font-medium">{{ nav.label }}</span>
+                <span
+                  v-if="nav.badge > 0"
+                  :class="['inline-flex min-w-[1.25rem] items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold', isNavActive(nav.view) ? 'bg-white/20 text-white' : 'bg-red-500 text-white']"
+                >
+                  {{ nav.badge > 99 ? '99+' : nav.badge }}
+                </span>
               </button>
             </div>
 
@@ -517,24 +918,40 @@ const handleCloseChat = () => {
 
     <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 h-[calc(100vh-4rem)] overflow-y-auto scrollbar-hide">
       <Marketplace
-        v-if="currentView === 'home' && (userRole === 'consumer' || userRole === 'visitor')"
+        v-if="currentView === 'home' && (userRole === 'consumer' || userRole === 'visitor') || currentView === 'marketplace'"
         :userRole="userRole"
+        :artisan-filter="marketplaceArtisanFilter"
         @product-click="handleProductClick"
         @add-to-cart="handleAddToCart"
-        @customize="isRequestModalOpen = true"
+        @customize="openCustomRequest"
+        @clear-artisan-filter="clearMarketplaceArtisanFilter"
+        @view-artisan-catalog="handleViewArtisan"
+        @view-artisan-community="handleViewArtisanCommunity"
       />
 
       <ProductDetail
         v-if="currentView === 'product-detail' && selectedProduct"
         :product="selectedProduct"
         :userRole="userRole"
+        :isFavorite="isSelectedProductFavorite"
         @back="currentView = 'home'"
         @add-to-cart="handleAddToCart"
+        @buy-now="handleBuyNow"
         @customize-similar="handleCustomizeSimilar"
         @view-artisan="handleViewArtisan"
+        @toggle-favorite="handleToggleFavorite"
       />
 
       <ArtisanDashboard v-if="currentView === 'home' && userRole === 'artisan'" :user="currentUser" />
+
+      <CommunityFeed
+        v-if="currentView === 'community'"
+        :artisan-focus="communityArtisanFocus"
+        @product-click="handleProductClick"
+        @view-artisan-catalog="handleViewArtisan"
+        @start-custom-request="handleStartCustomRequest"
+        @clear-artisan-focus="clearCommunityArtisanFocus"
+      />
 
       <div v-if="currentView === 'custom'" class="animate-fade-in pb-20">
         <div class="flex justify-between items-center mb-8">
@@ -543,7 +960,7 @@ const handleCloseChat = () => {
           </h2>
           <button
             v-if="userRole !== 'artisan'"
-            @click="isRequestModalOpen = true"
+            @click="openCustomRequest"
             class="bg-gray-900 text-white px-6 py-2 rounded-lg hover:bg-gray-800 transition-colors flex items-center"
           >
             <svg class="w-5 h-5 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path></svg>
@@ -567,7 +984,7 @@ const handleCloseChat = () => {
                     <div class="flex items-center space-x-3 mb-2">
                       <span class="text-xs text-gray-400 bg-gray-50 px-2 py-0.5 rounded">#{{ request.id }}</span>
                       <span v-if="request.visitorInfo" class="text-xs text-orange-600 bg-orange-50 px-2 py-0.5 rounded font-medium">
-                        游客: {{ request.visitorInfo.name }}
+                        游客：{{ request.visitorInfo.name }}
                       </span>
                     </div>
                     <p class="text-gray-800 font-medium text-base leading-relaxed">{{ request.description }}</p>
@@ -625,30 +1042,74 @@ const handleCloseChat = () => {
       <div v-if="currentView === 'chat'" class="h-full pb-4 animate-fade-in">
         <div class="h-full flex gap-6">
           <div class="hidden md:flex w-80 flex-col bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-            <div class="p-4 border-b border-gray-100 font-bold text-gray-700">当前沟通 (#{{ activeRequestId }})</div>
+            <div class="p-4 border-b border-gray-100">
+              <div class="font-bold text-gray-700">消息中心</div>
+              <div class="mt-1 text-xs text-gray-400">
+                {{ totalUnreadCount > 0 ? `共有 ${totalUnreadCount} 条未读消息` : '消息会按最近更新时间排序' }}
+              </div>
+            </div>
             <div class="flex-1 overflow-y-auto">
               <div v-if="isLoadingConversations" class="p-4 text-center text-gray-400">加载中...</div>
               <template v-else-if="conversations.length > 0">
                 <div
                   v-for="conversation in conversations"
-                  :key="conversation.artisanId"
-                  @click="activeArtisanId = conversation.artisanId"
-                  :class="['p-4 cursor-pointer hover:bg-orange-50/50 transition-colors', activeArtisanId === conversation.artisanId ? 'border-l-4 border-artisan-500 bg-orange-50/50' : 'border-l-4 border-transparent border-b border-b-gray-50']"
+                  :key="`${conversation.requirementId}-${conversation.artisanId}`"
+                  @click="applyConversationSelection(conversation)"
+                  :class="['p-4 cursor-pointer hover:bg-orange-50/50 transition-colors border-b border-b-gray-50', activeRequestId === conversation.requirementId && activeArtisanId === conversation.artisanId ? 'border-l-4 border-artisan-500 bg-orange-50/50' : 'border-l-4 border-transparent']"
                 >
-                  <div class="flex items-center space-x-3">
-                    <img :src="conversation.targetAvatar || `https://ui-avatars.com/api/?name=${encodeURIComponent(conversation.targetName)}&background=ccc`" class="w-10 h-10 rounded-full" :alt="conversation.targetName" />
+                  <div class="flex items-start space-x-3">
+                    <img :src="conversation.targetAvatar || `https://ui-avatars.com/api/?name=${encodeURIComponent(conversation.targetName)}&background=ccc`" class="mt-0.5 w-10 h-10 rounded-full" :alt="conversation.targetName" />
                     <div class="flex-1 min-w-0">
-                      <h4 class="font-bold text-gray-800 truncate">{{ conversation.targetName }}</h4>
-                      <p class="text-xs text-gray-500 truncate">{{ conversation.targetRole === 'artisan' ? '匠人' : '客户' }}</p>
+                      <div class="flex items-center justify-between gap-2">
+                        <h4 class="font-bold text-gray-800 truncate">{{ conversation.targetName }}</h4>
+                        <span class="text-[11px] text-gray-400 whitespace-nowrap">
+                          {{ conversation.lastMessageTimestamp ? new Date(conversation.lastMessageTimestamp).toLocaleDateString() : '' }}
+                        </span>
+                      </div>
+                      <p class="mt-0.5 text-xs text-artisan-600 truncate">
+#{{ conversation.requirementId }} {{ conversation.requirementTitle || '定制需求' }}
+                      </p>
+                      <p class="mt-1 text-xs text-gray-500 truncate">{{ conversation.lastMessagePreview || '点击开始沟通' }}</p>
                     </div>
+                    <span
+                      v-if="conversation.unreadCount > 0"
+                      class="min-w-[1.25rem] rounded-full bg-red-500 px-1.5 py-0.5 text-center text-[10px] font-bold text-white"
+                    >
+                      {{ conversation.unreadCount > 99 ? '99+' : conversation.unreadCount }}
+                    </span>
+                  </div>
+                  <div class="mt-2 flex items-center justify-between text-[11px] text-gray-400">
+                    <span>{{ conversation.targetRole === 'artisan' ? '匠人' : '客户' }}</span>
+                    <span>{{ conversation.requirementStatus || '' }}</span>
                   </div>
                 </div>
               </template>
-              <div v-else class="p-4 text-center text-gray-400 text-sm">暂无参与中的沟通</div>
+              <div v-else class="p-4 text-center text-gray-400 text-sm">暂无沟通中的消息</div>
             </div>
           </div>
 
-          <div class="flex-1 h-full">
+          <div class="flex-1 h-full flex flex-col gap-4">
+            <div
+              v-if="canReturnToActiveArtisanCatalog"
+              class="flex flex-col gap-4 rounded-2xl border border-orange-100 bg-[linear-gradient(135deg,#fff7ed_0%,#ffffff_55%,#f8fafc_100%)] px-5 py-4 shadow-sm md:flex-row md:items-center md:justify-between"
+            >
+              <div class="min-w-0">
+                <div class="text-xs uppercase tracking-[0.18em] text-artisan-500">Conversation Shortcut</div>
+                <div class="mt-1 text-lg font-bold text-gray-900 truncate">
+                  正在与 {{ activeConversation?.targetName || '当前匠人' }} 沟通
+                </div>
+                <div class="mt-1 text-sm text-gray-500 truncate">
+                  {{ activeConversation?.requirementTitle ? `需求：${activeConversation.requirementTitle}` : '你可以随时返回该匠人的商品页继续挑选作品。' }}
+                </div>
+              </div>
+              <button
+                @click="handleReturnToActiveArtisanCatalog"
+                class="inline-flex items-center justify-center rounded-full bg-gray-900 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-artisan-600"
+              >
+                返回匠人商品页
+              </button>
+            </div>
+
             <ChatWindow
               v-if="activeRequestId"
               :key="`${activeRequestId}-${activeArtisanId || 'default'}`"
@@ -657,9 +1118,11 @@ const handleCloseChat = () => {
               :currentUser="currentUser"
               :targetUser="targetUser"
               @close="handleCloseChat"
+              @conversation-updated="handleConversationUpdated"
+              @show-notification="showNotification"
             />
             <div v-else class="h-full flex items-center justify-center bg-white rounded-2xl border border-gray-100 shadow-sm text-gray-400">
-              请选择一个需求开始沟通
+              请选择一个会话开始沟通
             </div>
           </div>
         </div>
@@ -670,15 +1133,125 @@ const handleCloseChat = () => {
       </div>
 
       <div v-if="currentView === 'orders' && userRole !== 'visitor'" class="animate-fade-in pb-20">
-        <OrderList @show-notification="showNotification" :userRole="userRole === 'artisan' ? 'artisan' : 'consumer'" />
+        <OrderList :key="ordersViewKey" @show-notification="showNotification" :userRole="userRole === 'artisan' ? 'artisan' : 'consumer'" />
       </div>
     </main>
 
-    <CustomRequestModal :isOpen="isRequestModalOpen" @close="isRequestModalOpen = false" :userRole="userRole" @success="handleRequestSuccess" />
+    <CustomRequestModal
+      :isOpen="isRequestModalOpen"
+      :userRole="userRole"
+      :preferredArtisan="preferredArtisanForRequest"
+      @close="closeCustomRequestModal"
+      @success="handleRequestSuccess"
+    />
     <ArtisanApplyModal
       :isOpen="isArtisanApplyOpen"
       @close="isArtisanApplyOpen = false"
       @success="() => { showNotification('入驻申请已提交，请等待管理员审核。审核通过后请重新登录。'); handleLogout(); }"
     />
+
+    <div v-if="isBuyNowOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+      <div class="w-full max-w-2xl overflow-hidden rounded-2xl bg-white shadow-2xl">
+        <div class="flex items-center justify-between border-b border-gray-100 px-6 py-4">
+          <div>
+            <h3 class="text-xl font-bold text-gray-800">立即购买</h3>
+            <p v-if="buyNowProduct" class="mt-1 text-sm text-gray-500">{{ buyNowProduct.name }}</p>
+          </div>
+          <button @click="closeBuyNow" class="text-gray-400 hover:text-gray-600">
+            <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2">
+          <div class="border-b border-gray-100 p-6 lg:border-b-0 lg:border-r">
+            <div class="flex items-center gap-4">
+              <img
+                v-if="buyNowProduct?.images?.[0]"
+                :src="buyNowProduct.images[0]"
+                class="h-24 w-24 rounded-xl border border-gray-100 object-cover"
+                :alt="buyNowProduct?.name"
+              />
+              <div class="min-w-0 flex-1">
+                <div class="truncate text-lg font-bold text-gray-800">{{ buyNowProduct?.name }}</div>
+                <div class="mt-1 text-sm text-gray-500">{{ buyNowProduct?.artisanName }}</div>
+                <div class="mt-3 text-2xl font-bold text-artisan-600">¥{{ Number(buyNowProduct?.price || 0).toLocaleString() }}</div>
+              </div>
+            </div>
+
+            <div class="mt-6">
+              <div class="mb-2 text-sm font-medium text-gray-700">购买数量</div>
+              <div class="inline-flex items-center overflow-hidden rounded-lg border border-gray-200">
+                <button @click="changeBuyNowQuantity(-1)" class="px-4 py-2 text-gray-600 hover:bg-gray-50">-</button>
+                <input v-model="buyNowQuantity" type="number" min="1" class="w-16 border-x border-gray-200 py-2 text-center outline-none" />
+                <button @click="changeBuyNowQuantity(1)" class="px-4 py-2 text-gray-600 hover:bg-gray-50">+</button>
+              </div>
+            </div>
+
+            <div class="mt-6 rounded-xl bg-gray-50 p-4">
+              <div class="text-sm text-gray-500">应付金额</div>
+              <div class="mt-1 text-3xl font-bold text-artisan-600">
+                ¥{{ (Number(buyNowProduct?.price || 0) * Number(buyNowQuantity || 1)).toFixed(2) }}
+              </div>
+            </div>
+          </div>
+
+          <div class="p-6">
+            <div class="mb-4 flex items-center justify-between gap-3">
+              <div class="text-sm font-medium text-gray-700">选择收货地址</div>
+              <button @click="currentView = 'cart'; closeBuyNow()" class="text-sm text-artisan-600 hover:text-artisan-700">
+                去购物车管理地址
+              </button>
+            </div>
+
+            <div v-if="isLoadingBuyNowAddresses" class="py-8 text-center text-sm text-gray-400">加载地址中...</div>
+            <div v-else-if="buyNowAddresses.length === 0" class="rounded-xl border border-dashed border-gray-200 p-6 text-center">
+              <p class="text-sm text-gray-500">还没有收货地址，请先去购物车新增地址</p>
+            </div>
+            <div v-else class="max-h-80 space-y-3 overflow-y-auto pr-1">
+              <label
+                v-for="address in buyNowAddresses"
+                :key="address.id"
+                :class="[
+                  'block cursor-pointer rounded-xl border p-4 transition-all',
+                  String(buyNowAddressId) === String(address.id)
+                    ? 'border-artisan-500 bg-artisan-50/40 ring-2 ring-artisan-100'
+                    : 'border-gray-200 hover:border-gray-300'
+                ]"
+              >
+                <input v-model="buyNowAddressId" type="radio" :value="address.id" class="sr-only" />
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="font-semibold text-gray-800">{{ address.receiverName }}</span>
+                  <span class="text-sm text-gray-500">{{ address.mobile }}</span>
+                  <span v-if="address.isDefault" class="rounded-full bg-artisan-100 px-2 py-0.5 text-xs text-artisan-700">默认</span>
+                </div>
+                <div class="mt-2 text-sm leading-6 text-gray-600">{{ address.fullAddress }}</div>
+              </label>
+            </div>
+
+            <div class="mt-6 flex justify-end gap-3">
+              <button @click="closeBuyNow" class="px-4 py-2 text-sm text-gray-500 hover:text-gray-700">取消</button>
+              <button
+                @click="handleBuyNowConfirm"
+                :disabled="isSubmittingBuyNow || !buyNowAddressId"
+                class="rounded-lg bg-artisan-500 px-5 py-2 text-sm text-white hover:bg-artisan-600 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {{ isSubmittingBuyNow ? '下单中...' : '提交订单' }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <PaymentModal
+      v-if="payingOrder"
+      :orderId="String(payingOrder.id)"
+      :totalAmount="Number(payingOrder.amount || 0)"
+      @success="handlePaymentSuccess"
+      @close="closePaymentModal"
+    />
   </div>
 </template>
+
+
+

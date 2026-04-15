@@ -1,0 +1,34 @@
+--- a/App.vue
++++ b/App.vue
+@@ -728,11 +728,19 @@
+ const navItems = computed(() => {
+   const items = []
+-  items.push({
+-    view: 'home',
+-    label: userRole.value === 'artisan' ? '工作台' : '市集',
+-    iconType: userRole.value === 'artisan' ? 'dashboard' : 'market',
+-  })
++  
++  // 为匠人角色添加市集和工作台两个入口
++  if (userRole.value === 'artisan') {
++    items.push({
++      view: 'marketplace',
++      label: '市集',
++      iconType: 'market',
++    })
++    items.push({
++      view: 'home',
++      label: '工作台',
++      iconType: 'dashboard',
++    })
++  } else {
++    items.push({
++      view: 'home',
++      label: '市集',
++      iconType: 'market',
++    })
++  }
++  
+   items.push({
+     view: 'custom',
+     label: userRole.value === 'artisan' ? '定制管理' : '我的定制',

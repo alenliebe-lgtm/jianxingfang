@@ -3,11 +3,9 @@ package com.craftsman.mq;
 import com.craftsman.entity.CustomLogistics;
 import com.craftsman.entity.CustomOrder;
 import com.craftsman.entity.Order;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
-import org.springframework.stereotype.Component;
-
-@Component
-@ConditionalOnMissingBean(OrderEventPublisher.class)
+/**
+ * 由 OrderEventPublisherConfig 在 MQ 禁用时注册为 Bean，此处不再使用 @Component。
+ */
 public class NoopOrderEventPublisher implements OrderEventPublisher {
 
     @Override

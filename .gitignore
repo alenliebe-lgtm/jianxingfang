@@ -12,6 +12,7 @@ dist
 dist-ssr
 *.local
 backend/target
+backend/uploads
 backend/*.log
 backend/build_output.txt
 backend/build_debug.txt

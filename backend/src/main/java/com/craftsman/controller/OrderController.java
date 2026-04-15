@@ -43,10 +43,21 @@ public class OrderController {
     }
 
     @PostMapping
-    public ApiResponse<List<OrderService.OrderDTO>> createOrder(@AuthenticationPrincipal UserDetails userDetails) {
+    public ApiResponse<List<OrderService.OrderDTO>> createOrder(
+            @AuthenticationPrincipal UserDetails userDetails,
+            @RequestBody(required = false) Map<String, Object> body) {
         try {
             Long userId = getCurrentUserId(userDetails);
-            List<OrderService.OrderDTO> orders = orderService.createOrder(userId);
+            Long addressId = body != null && body.get("addressId") != null
+                    ? Long.valueOf(body.get("addressId").toString())
+                    : null;
+            Long productId = body != null && body.get("productId") != null
+                    ? Long.valueOf(body.get("productId").toString())
+                    : null;
+            Integer quantity = body != null && body.get("quantity") != null
+                    ? Integer.valueOf(body.get("quantity").toString())
+                    : null;
+            List<OrderService.OrderDTO> orders = orderService.createOrder(userId, addressId, productId, quantity);
             return ApiResponse.success("Orders created", orders);
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
@@ -62,6 +73,20 @@ public class OrderController {
             User user = getCurrentUser(userDetails);
             orderService.payOrder(id, user.getId(), user.getRoleName(), paymentMethod);
             return ApiResponse.success("Order paid");
+        } catch (Exception e) {
+            return ApiResponse.error(e.getMessage());
+        }
+    }
+
+    @GetMapping("/{id}/payment-session")
+    public ApiResponse<OrderService.PaymentSessionDTO> preparePaymentSession(
+            @PathVariable Long id,
+            @RequestParam(defaultValue = "wechat") String paymentMethod,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        try {
+            User user = getCurrentUser(userDetails);
+            return ApiResponse.success("Payment session created",
+                    orderService.preparePaymentSession(id, user.getId(), user.getRoleName(), paymentMethod));
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }

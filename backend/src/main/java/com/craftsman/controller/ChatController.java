@@ -9,16 +9,19 @@ import com.craftsman.service.RequirementAccessService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.core.userdetails.UserDetails;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
-/**
- * 聊天控制器
- * 处理定制需求中的消息收发
- */
 @RestController
 @RequestMapping("/api/chat")
 @RequiredArgsConstructor
@@ -28,10 +31,17 @@ public class ChatController {
     private final UserRepository userRepository;
     private final RequirementAccessService requirementAccessService;
 
-    /**
-     * 获取指定定制需求的会话列表
-     * GET /api/chat/{requirementId}/conversations
-     */
+    @GetMapping("/inbox")
+    public ApiResponse<List<ChatService.ConversationSummaryDTO>> getInbox(
+            @AuthenticationPrincipal UserDetails userDetails) {
+        try {
+            User user = getCurrentUser(userDetails);
+            return ApiResponse.success(chatService.getInbox(user));
+        } catch (Exception e) {
+            return ApiResponse.error(e.getMessage());
+        }
+    }
+
     @GetMapping("/{requirementId}/conversations")
     public ApiResponse<List<ChatService.ConversationDTO>> getConversations(
             @PathVariable Long requirementId,
@@ -45,10 +55,6 @@ public class ChatController {
         }
     }
 
-    /**
-     * 获取指定定制需求和匠人的聊天记录
-     * GET /api/chat/{requirementId}/messages?artisanId=xxx
-     */
     @GetMapping("/{requirementId}/messages")
     public ApiResponse<List<ChatService.ChatMessageDTO>> getMessages(
             @PathVariable Long requirementId,
@@ -56,9 +62,9 @@ public class ChatController {
             @AuthenticationPrincipal UserDetails userDetails) {
         try {
             User user = getCurrentUser(userDetails);
-            CustomRequirement req = requirementAccessService.requireAccessibleRequirement(requirementId, user);
+            CustomRequirement requirement = requirementAccessService.requireAccessibleRequirement(requirementId, user);
 
-            Long targetArtisanId = resolveTargetArtisanId(user, req, artisanId, false);
+            Long targetArtisanId = resolveTargetArtisanId(user, requirement, artisanId, false);
             if (targetArtisanId == null) {
                 return ApiResponse.success(Collections.emptyList());
             }
@@ -69,12 +75,6 @@ public class ChatController {
         }
     }
 
-    /**
-     * 发送消息
-     * POST /api/chat/{requirementId}/messages
-     * body: { "type": "text", "content": "消息内容", "artisanId": "xxx" }
-     * 或: { "type": "image", "imageUrl": "图片URL", "artisanId": "xxx" }
-     */
     @PostMapping("/{requirementId}/messages")
     public ApiResponse<ChatService.ChatMessageDTO> sendMessage(
             @PathVariable Long requirementId,
@@ -84,43 +84,38 @@ public class ChatController {
             User user = getCurrentUser(userDetails);
             Long userId = user.getId();
 
-            CustomRequirement req = requirementAccessService.requireAccessibleRequirement(requirementId, user);
+            CustomRequirement requirement = requirementAccessService.requireAccessibleRequirement(requirementId, user);
             Long requestedArtisanId = parseLong(body.get("artisanId"));
-            Long targetArtisanId = resolveTargetArtisanId(user, req, requestedArtisanId, true);
+            Long targetArtisanId = resolveTargetArtisanId(user, requirement, requestedArtisanId, true);
 
             if (targetArtisanId == null) {
                 return ApiResponse.error("该需求尚未分配匠人");
             }
 
             String type = body.getOrDefault("type", "text");
-
-            ChatService.ChatMessageDTO msg;
+            ChatService.ChatMessageDTO message;
             if ("image".equals(type)) {
-                msg = chatService.sendImageMessage(requirementId, targetArtisanId, userId, body.get("imageUrl"));
+                message = chatService.sendImageMessage(requirementId, targetArtisanId, userId, body.get("imageUrl"));
             } else {
-                msg = chatService.sendTextMessage(requirementId, targetArtisanId, userId, body.get("content"));
+                message = chatService.sendTextMessage(requirementId, targetArtisanId, userId, body.get("content"));
             }
-            return ApiResponse.success(msg);
+            return ApiResponse.success(message);
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }
     }
 
-    /**
-     * 标记消息为已读
-     * PUT /api/chat/{requirementId}/read?artisanId=xxx
-     */
     @PutMapping("/{requirementId}/read")
-    public ApiResponse<Void> markAsRead(@PathVariable Long requirementId,
+    public ApiResponse<Void> markAsRead(
+            @PathVariable Long requirementId,
             @RequestParam(required = false) Long artisanId,
             @AuthenticationPrincipal UserDetails userDetails) {
         try {
             User user = getCurrentUser(userDetails);
             Long userId = user.getId();
 
-            CustomRequirement req = requirementAccessService.requireAccessibleRequirement(requirementId, user);
-            Long targetArtisanId = resolveTargetArtisanId(user, req, artisanId, false);
-
+            CustomRequirement requirement = requirementAccessService.requireAccessibleRequirement(requirementId, user);
+            Long targetArtisanId = resolveTargetArtisanId(user, requirement, artisanId, false);
             if (targetArtisanId != null) {
                 chatService.markMessagesAsRead(requirementId, targetArtisanId, userId);
             }
@@ -168,5 +163,4 @@ public class ChatController {
             throw new RuntimeException("artisanId 参数非法");
         }
     }
-
 }

@@ -1,0 +1,13 @@
+const navItems = computed(() => {
+  const items = []
+  items.push({
+    view: 'home',
+    label: userRole.value === 'artisan' ? '工作台' : '市集',
+    iconType: userRole.value === 'artisan' ? 'dashboard' : 'market',
+  })
+  items.push({
+    view: 'custom',
+    label: userRole.value === 'artisan' ? '定制管理' : '我的定制',
+    iconType: 'custom',
+  })
+  items.push({

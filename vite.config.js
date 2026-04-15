@@ -12,6 +12,7 @@ export default defineConfig(({ mode }) => {
     server: {
       port: 3000,
       host: '0.0.0.0',
+      open: true, // 自动打开浏览器
     },
     plugins: [vue()],
     define: {
@@ -21,6 +22,13 @@ export default defineConfig(({ mode }) => {
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
+      }
+    },
+    css: {
+      preprocessorOptions: {
+        css: {
+          additionalData: ''
+        }
       }
     }
   };

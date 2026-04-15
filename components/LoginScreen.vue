@@ -8,6 +8,32 @@ const mode = ref('login') // 'login' | 'role-selection' | 'register'
 const selectedRole = ref('consumer')
 const loading = ref(false)
 
+// 错误提示状态
+const errorMessage = ref('')
+const showError = ref(false)
+
+// 成功提示状态
+const successMessage = ref('')
+const showSuccess = ref(false)
+
+// 显示错误提示
+const displayError = (message) => {
+  errorMessage.value = message
+  showError.value = true
+  setTimeout(() => {
+    showError.value = false
+  }, 4000)
+}
+
+// 显示成功提示
+const displaySuccess = (message) => {
+  successMessage.value = message
+  showSuccess.value = true
+  setTimeout(() => {
+    showSuccess.value = false
+  }, 3000)
+}
+
 // 注册表单状态
 const registerData = reactive({
   username: '',
@@ -73,7 +99,15 @@ const handleLogin = async (e) => {
     })
   } catch (error) {
     console.error('登录失败', error)
-    alert(error.message || '登录失败，请检查用户名和密码')
+    const errorMsg = error.message || '登录失败，请检查用户名和密码'
+    // 根据错误信息判断具体问题
+    if (errorMsg.includes('用户名或密码错误')) {
+      displayError('账号不存在或密码错误，请重新输入')
+    } else if (errorMsg.includes('网络') || errorMsg.includes('fetch')) {
+      displayError('网络连接失败，请检查网络后重试')
+    } else {
+      displayError(errorMsg)
+    }
   } finally {
     loading.value = false
   }
@@ -121,7 +155,7 @@ const handleRegister = async (e) => {
         portfolio: registerData.portfolio,
         bio: registerData.bio
       })
-      alert('注册申请已提交，请等待客户审核。为方便演示，您现在可以直接登录。')
+      displaySuccess('注册申请已提交，请等待审核')
     } else {
       await register({
         username: registerData.username,
@@ -129,12 +163,15 @@ const handleRegister = async (e) => {
         mobile: registerData.mobile,
         nickname: registerData.username
       })
-      alert('注册成功！请登录。')
+      displaySuccess('注册成功！请登录')
     }
-    mode.value = 'login'
+    setTimeout(() => {
+      mode.value = 'login'
+    }, 1500)
   } catch (error) {
     console.error('注册失败', error)
-    alert(error.message || '注册失败，请重试')
+    const errorMsg = error.message || '注册失败，请重试'
+    displayError(errorMsg)
   } finally {
     loading.value = false
   }
@@ -194,6 +231,32 @@ const getInputClass = (fieldName) =>
 
     <!-- 主卡片 -->
     <div class="relative z-10 bg-white/10 backdrop-blur-md border border-white/20 p-8 rounded-2xl shadow-2xl max-w-md w-full mx-4 text-center animate-fade-in-up transition-all duration-500 my-8">
+
+      <!-- 错误提示 Toast -->
+      <transition name="slide-down">
+        <div 
+          v-if="showError" 
+          class="absolute -top-4 left-1/2 -translate-x-1/2 -translate-y-full bg-rose-500/95 backdrop-blur-sm text-white px-6 py-3 rounded-xl shadow-lg flex items-center space-x-3 z-50 min-w-[280px] max-w-[90vw]"
+        >
+          <svg class="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+          </svg>
+          <span class="text-sm font-medium">{{ errorMessage }}</span>
+        </div>
+      </transition>
+
+      <!-- 成功提示 Toast -->
+      <transition name="slide-down">
+        <div 
+          v-if="showSuccess" 
+          class="absolute -top-4 left-1/2 -translate-x-1/2 -translate-y-full bg-emerald-500/95 backdrop-blur-sm text-white px-6 py-3 rounded-xl shadow-lg flex items-center space-x-3 z-50 min-w-[280px] max-w-[90vw]"
+        >
+          <svg class="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
+          </svg>
+          <span class="text-sm font-medium">{{ successMessage }}</span>
+        </div>
+      </transition>
 
       <!-- Logo -->
       <div class="mb-8">
@@ -391,3 +454,16 @@ const getInputClass = (fieldName) =>
     </div>
   </div>
 </template>
+
+<style scoped>
+.slide-down-enter-active,
+.slide-down-leave-active {
+  transition: all 0.3s ease;
+}
+
+.slide-down-enter-from,
+.slide-down-leave-to {
+  opacity: 0;
+  transform: translate(-50%, -20px);
+}
+</style>

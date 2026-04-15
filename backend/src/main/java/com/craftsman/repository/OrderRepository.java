@@ -129,4 +129,35 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
             @Param("startTime") LocalDateTime startTime,
             @Param("endTime") LocalDateTime endTime,
             Pageable pageable);
+
+    @Query("""
+            SELECT oi.productId AS productId,
+                   AVG(o.reviewRating) AS averageRating,
+                   COUNT(o.id) AS reviewCount
+            FROM Order o
+            JOIN OrderItem oi ON oi.orderId = o.id
+            WHERE oi.productId IN :productIds
+              AND o.reviewRating IS NOT NULL
+              AND o.reviewedAt IS NOT NULL
+            GROUP BY oi.productId
+            """)
+    List<ProductReviewAggregate> summarizeProductReviews(@Param("productIds") List<Long> productIds);
+
+    @Query("""
+            SELECT DISTINCT o FROM Order o
+            JOIN OrderItem oi ON oi.orderId = o.id
+            WHERE oi.productId = :productId
+              AND o.reviewRating IS NOT NULL
+              AND o.reviewedAt IS NOT NULL
+            ORDER BY o.reviewedAt DESC
+            """)
+    List<Order> findReviewedOrdersByProductId(@Param("productId") Long productId);
+
+    interface ProductReviewAggregate {
+        Long getProductId();
+
+        Double getAverageRating();
+
+        Long getReviewCount();
+    }
 }

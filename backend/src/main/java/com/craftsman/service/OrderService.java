@@ -15,6 +15,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
@@ -31,10 +32,13 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
@@ -48,37 +52,37 @@ public class OrderService {
     private final UserRepository userRepository;
     private final ObjectMapper objectMapper;
     private final OrderEventPublisher orderEventPublisher;
+    private final AddressService addressService;
 
     @Transactional
-    public List<OrderDTO> createOrder(Long userId) {
-        List<CartItem> cartItems = cartItemRepository.findByUserId(userId);
-        if (cartItems.isEmpty()) {
-            throw new RuntimeException("Cart is empty");
-        }
+    public List<OrderDTO> createOrder(Long userId, Long addressId, Long productId, Integer quantity) {
+        AddressService.AddressSnapshot address = addressService.requireAddressForOrder(userId, addressId);
 
         Map<Long, List<PreparedCartItem>> groupedItems = new LinkedHashMap<>();
+        boolean fromCart = productId == null;
 
-        for (CartItem cartItem : cartItems) {
-            Product product = productRepository.findById(cartItem.getProductId())
-                    .orElseThrow(() -> new RuntimeException("Product not found"));
-
-            String image = "";
-            try {
-                List<String> images = objectMapper.readValue(
-                        product.getMainImages() != null ? product.getMainImages() : "[]",
-                        new TypeReference<List<String>>() {
-                        });
-                if (!images.isEmpty()) {
-                    image = images.get(0);
-                }
-            } catch (Exception ignored) {
+        if (fromCart) {
+            List<CartItem> cartItems = cartItemRepository.findByUserId(userId);
+            if (cartItems.isEmpty()) {
+                throw new RuntimeException("Cart is empty");
             }
 
+            for (CartItem cartItem : cartItems) {
+                Product product = productRepository.findById(cartItem.getProductId())
+                        .orElseThrow(() -> new RuntimeException("Product not found"));
+                groupedItems.computeIfAbsent(product.getArtisanId(), ignored -> new ArrayList<>())
+                        .add(new PreparedCartItem(product, cartItem.getQuantity(), extractPrimaryImage(product)));
+            }
+
+            cartItemRepository.deleteByUserId(userId);
+        } else {
+            Product product = productRepository.findById(productId)
+                    .orElseThrow(() -> new RuntimeException("Product not found"));
+            int safeQuantity = quantity == null || quantity <= 0 ? 1 : quantity;
             groupedItems.computeIfAbsent(product.getArtisanId(), ignored -> new ArrayList<>())
-                    .add(new PreparedCartItem(product, cartItem.getQuantity(), image));
+                    .add(new PreparedCartItem(product, safeQuantity, extractPrimaryImage(product)));
         }
 
-        cartItemRepository.deleteByUserId(userId);
         User buyer = userRepository.findById(userId).orElse(null);
         List<OrderDTO> createdOrders = new ArrayList<>();
 
@@ -92,6 +96,11 @@ public class OrderService {
                     .userId(userId)
                     .totalAmount(totalAmount)
                     .status(Order.STATUS_PENDING_PAYMENT)
+                    .receiverName(address.getReceiverName())
+                    .receiverMobile(address.getMobile())
+                    .receiverRegion(address.getRegion())
+                    .receiverDetailAddress(address.getDetailAddress())
+                    .receiverPostalCode(address.getPostalCode())
                     .build();
             order = orderRepository.save(order);
 
@@ -111,10 +120,22 @@ public class OrderService {
             orderEventPublisher.publishMallOrderEvent("ORDER_CREATED", order, userId, "consumer");
             createdOrders.add(toOrderDTO(order, orderItems, buyer, artisanItems.isEmpty()
                     ? null
-                    : userRepository.findById(artisanItems.get(0).product().getArtisanId()).orElse(null)));
+                    : userRepository.findById(artisanItems.get(0).product().getArtisanId()).orElse(null), userId));
         }
 
         return createdOrders;
+    }
+
+    private String extractPrimaryImage(Product product) {
+        try {
+            List<String> images = objectMapper.readValue(
+                    product.getMainImages() != null ? product.getMainImages() : "[]",
+                    new TypeReference<List<String>>() {
+                    });
+            return images.isEmpty() ? "" : images.get(0);
+        } catch (Exception ignored) {
+            return "";
+        }
     }
 
     public PageResult<OrderDTO> getOrders(
@@ -140,7 +161,8 @@ public class OrderService {
         if ("admin".equals(role)) {
             orderPage = orderRepository.findAdminOrders(dbStatus, trimmedKeyword, start, end, pageable);
         } else if ("artisan".equals(role)) {
-            orderPage = orderRepository.findArtisanOrders(userId, dbStatus, trimmedKeyword, start, end, pageable);
+            // 匠人角色：同时查询作为消费者的购买记录和作为匠人的销售记录
+            orderPage = findArtisanAllOrders(userId, dbStatus, trimmedKeyword, start, end, pageable);
         } else {
             orderPage = orderRepository.findConsumerOrders(userId, dbStatus, trimmedKeyword, start, end, pageable);
         }
@@ -179,7 +201,7 @@ public class OrderService {
                         order,
                         itemMap.getOrDefault(order.getId(), List.of()),
                         buyerMap.get(order.getUserId()),
-                        resolveArtisan(itemMap.getOrDefault(order.getId(), List.of()), productMap, artisanMap)))
+                        resolveArtisan(itemMap.getOrDefault(order.getId(), List.of()), productMap, artisanMap), userId))
                 .toList();
 
         return PageResult.<OrderDTO>builder()
@@ -208,10 +230,42 @@ public class OrderService {
         }
 
         order.setStatus(Order.STATUS_PAID);
-        order.setPaymentMethod(paymentMethod);
+        order.setPaymentMethod(normalizePaymentMethod(paymentMethod));
         order.setPaymentTime(LocalDateTime.now());
         orderRepository.save(order);
         orderEventPublisher.publishMallOrderEvent("ORDER_PAID", order, userId, role);
+    }
+
+    public PaymentSessionDTO preparePaymentSession(Long orderId, Long userId, String role, String paymentMethod) {
+        requireRole(role, "consumer");
+
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new RuntimeException("Order not found"));
+
+        if (!orderRepository.existsByIdAndUserId(orderId, userId)) {
+            throw new RuntimeException("No permission to pay this order");
+        }
+        if (!Order.STATUS_PENDING_PAYMENT.equals(order.getStatus())) {
+            throw new RuntimeException("Order is not in pending payment status");
+        }
+
+        String normalizedMethod = normalizePaymentMethod(paymentMethod);
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime expiresAt = now.plusMinutes(15);
+
+        return PaymentSessionDTO.builder()
+                .orderId(order.getId().toString())
+                .orderNo(order.getOrderNo())
+                .paymentNo(buildPaymentNo(order, normalizedMethod, now))
+                .paymentMethod(normalizedMethod)
+                .paymentMethodLabel(resolvePaymentMethodLabel(normalizedMethod))
+                .amount(order.getTotalAmount())
+                .createdAt(toEpoch(now))
+                .expiresAt(toEpoch(expiresAt))
+                .expiresInSeconds(15 * 60)
+                .qrCodeText(buildQrCodeText(order, normalizedMethod, expiresAt))
+                .status("PENDING")
+                .build();
     }
 
     @Transactional
@@ -315,7 +369,7 @@ public class OrderService {
                 productMap.values().stream().map(Product::getArtisanId).distinct().toList())
                 .stream()
                 .collect(Collectors.toMap(User::getId, user -> user));
-        return toOrderDTO(order, items, buyer, resolveArtisan(items, productMap, artisanMap));
+        return toOrderDTO(order, items, buyer, resolveArtisan(items, productMap, artisanMap), userId);
     }
 
     private void requireRole(String actualRole, String expectedRole) {
@@ -368,6 +422,10 @@ public class OrderService {
     }
 
     private OrderDTO toOrderDTO(Order order, List<OrderItem> items, User buyer, User artisan) {
+        return toOrderDTO(order, items, buyer, artisan, null);
+    }
+
+    private OrderDTO toOrderDTO(Order order, List<OrderItem> items, User buyer, User artisan, Long currentUserId) {
         List<OrderDTO.OrderItemDTO> itemDTOs = items.stream()
                 .map(item -> OrderDTO.OrderItemDTO.builder()
                         .productId(item.getProductId().toString())
@@ -380,15 +438,34 @@ public class OrderService {
 
         OrderDTO.LogisticsDTO logistics = null;
         if (order.getLogisticsCompany() != null) {
-            String shippedTime = formatTime(order.getShippedAt(), true);
-            String latestTime = shippedTime != null
-                    ? shippedTime
-                    : formatTime(order.getUpdatedAt(), true);
+            List<Map<String, String>> history = new ArrayList<>();
+            if (order.getPaymentTime() != null) {
+                history.add(Map.of(
+                        "time", formatTime(order.getPaymentTime(), true),
+                        "status", "订单已支付，等待商家出库"));
+            }
+            if (order.getShippedAt() != null) {
+                history.add(Map.of(
+                        "time", formatTime(order.getShippedAt(), true),
+                        "status", "包裹已出库，等待快递揽收"));
+                history.add(Map.of(
+                        "time", formatTime(order.getShippedAt().plusHours(6), true),
+                        "status", "包裹运输中"));
+            }
+            if (order.getCompletedAt() != null) {
+                history.add(Map.of(
+                        "time", formatTime(order.getCompletedAt(), true),
+                        "status", "买家已签收"));
+            }
+            if (history.isEmpty()) {
+                history.add(Map.of(
+                        "time", formatTime(order.getUpdatedAt(), true),
+                        "status", "物流信息准备中"));
+            }
             logistics = OrderDTO.LogisticsDTO.builder()
                     .company(order.getLogisticsCompany())
                     .trackingNo(order.getTrackingNo())
-                    .history(List.of(
-                            Map.of("time", latestTime, "status", "picked up")))
+                    .history(history)
                     .build();
         }
 
@@ -426,6 +503,18 @@ public class OrderService {
                     .build();
         }
 
+        OrderDTO.ShippingAddressDTO shippingAddress = null;
+        if (order.getReceiverName() != null || order.getReceiverDetailAddress() != null) {
+            shippingAddress = OrderDTO.ShippingAddressDTO.builder()
+                    .receiverName(order.getReceiverName())
+                    .receiverMobile(maskMobile(order.getReceiverMobile()))
+                    .region(order.getReceiverRegion())
+                    .detailAddress(order.getReceiverDetailAddress())
+                    .postalCode(order.getReceiverPostalCode())
+                    .fullAddress(buildFullAddress(order.getReceiverRegion(), order.getReceiverDetailAddress()))
+                    .build();
+        }
+
         return OrderDTO.builder()
                 .id(order.getId().toString())
                 .orderNo(order.getOrderNo())
@@ -443,7 +532,38 @@ public class OrderService {
                 .timeline(timeline)
                 .buyer(buyerDTO)
                 .artisan(artisanDTO)
+                .shippingAddress(shippingAddress)
+                .orderType(resolveOrderType(order, currentUserId)) // 添加订单类型
                 .build();
+    }
+
+    private String buildFullAddress(String region, String detailAddress) {
+        String safeRegion = region == null ? "" : region.trim();
+        String safeDetail = detailAddress == null ? "" : detailAddress.trim();
+        if (safeRegion.isEmpty()) {
+            return safeDetail;
+        }
+        if (safeDetail.isEmpty()) {
+            return safeRegion;
+        }
+        return safeRegion + " " + safeDetail;
+    }
+
+    /**
+     * 解析订单类型：购买订单(purchase)或销售订单(sales)
+     */
+    private String resolveOrderType(Order order, Long currentUserId) {
+        if (currentUserId == null) {
+            return "unknown";
+        }
+
+        // 如果当前用户是订单的买家，则是购买订单
+        if (currentUserId.equals(order.getUserId())) {
+            return "purchase";
+        }
+
+        // 否则是销售订单（当前用户是卖家）
+        return "sales";
     }
 
     private User resolveArtisan(List<OrderItem> items, Map<Long, Product> productMap, Map<Long, User> artisanMap) {
@@ -496,6 +616,36 @@ public class OrderService {
         return mobile.substring(0, 3) + "****" + mobile.substring(mobile.length() - 4);
     }
 
+    private String normalizePaymentMethod(String paymentMethod) {
+        if (paymentMethod == null || paymentMethod.isBlank()) {
+            return "wechat";
+        }
+        String normalized = paymentMethod.trim().toLowerCase();
+        return switch (normalized) {
+            case "wechat", "alipay" -> normalized;
+            default -> throw new RuntimeException("Unsupported payment method");
+        };
+    }
+
+    private String resolvePaymentMethodLabel(String paymentMethod) {
+        return switch (paymentMethod) {
+            case "alipay" -> "支付宝";
+            default -> "微信支付";
+        };
+    }
+
+    private String buildPaymentNo(Order order, String paymentMethod, LocalDateTime now) {
+        String suffix = DateTimeFormatter.ofPattern("MMddHHmmss").format(now);
+        return "PAY-" + paymentMethod.toUpperCase() + "-" + order.getId() + "-" + suffix;
+    }
+
+    private String buildQrCodeText(Order order, String paymentMethod, LocalDateTime expiresAt) {
+        return "craftsman://pay?orderNo=" + order.getOrderNo()
+                + "&method=" + paymentMethod
+                + "&amount=" + order.getTotalAmount()
+                + "&expiresAt=" + expiresAt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+    }
+
     private Long toEpoch(LocalDateTime time) {
         return time != null
                 ? time.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -523,6 +673,60 @@ public class OrderService {
         };
     }
 
+    /**
+     * 查询匠人所有相关订单（包括作为消费者的购买记录和作为匠人的销售记录）
+     */
+    private Page<Order> findArtisanAllOrders(
+            Long userId,
+            String status,
+            String keyword,
+            LocalDateTime startTime,
+            LocalDateTime endTime,
+            Pageable pageable) {
+
+        // 获取作为消费者的订单（购买记录）
+        Page<Order> consumerOrders = orderRepository.findConsumerOrders(
+                userId, status, keyword, startTime, endTime,
+                PageRequest.of(0, Integer.MAX_VALUE, pageable.getSort()));
+
+        // 获取作为匠人的订单（销售记录）
+        Page<Order> artisanOrders = orderRepository.findArtisanOrders(
+                userId, status, keyword, startTime, endTime,
+                PageRequest.of(0, Integer.MAX_VALUE, pageable.getSort()));
+
+        // 合并两个订单列表，去重
+        List<Order> allOrders = new ArrayList<>();
+        Set<Long> orderIds = new HashSet<>();
+
+        // 添加消费者订单（购买记录）
+        for (Order order : consumerOrders.getContent()) {
+            if (orderIds.add(order.getId())) {
+                allOrders.add(order);
+            }
+        }
+
+        // 添加工匠人订单（销售记录）
+        for (Order order : artisanOrders.getContent()) {
+            if (orderIds.add(order.getId())) {
+                allOrders.add(order);
+            }
+        }
+
+        // 按创建时间降序排序
+        allOrders.sort((o1, o2) -> o2.getCreatedAt().compareTo(o1.getCreatedAt()));
+
+        // 分页处理
+        int totalElements = allOrders.size();
+        int totalPages = (int) Math.ceil((double) totalElements / pageable.getPageSize());
+        int start = (int) pageable.getOffset();
+        int end = Math.min(start + pageable.getPageSize(), totalElements);
+
+        List<Order> pageContent = start < totalElements ? allOrders.subList(start, end) : List.of();
+
+        // 创建简单的Page实现
+        return new PageImpl<>(pageContent, pageable, totalElements);
+    }
+
     @lombok.Data
     @lombok.Builder
     @lombok.NoArgsConstructor
@@ -535,6 +739,24 @@ public class OrderService {
         private Integer totalPages;
         private Boolean first;
         private Boolean last;
+    }
+
+    @lombok.Data
+    @lombok.Builder
+    @lombok.NoArgsConstructor
+    @lombok.AllArgsConstructor
+    public static class PaymentSessionDTO {
+        private String orderId;
+        private String orderNo;
+        private String paymentNo;
+        private String paymentMethod;
+        private String paymentMethodLabel;
+        private BigDecimal amount;
+        private Long createdAt;
+        private Long expiresAt;
+        private Integer expiresInSeconds;
+        private String qrCodeText;
+        private String status;
     }
 
     @lombok.Data
@@ -558,6 +780,8 @@ public class OrderService {
         private List<TimelineDTO> timeline;
         private BuyerDTO buyer;
         private ArtisanDTO artisan;
+        private ShippingAddressDTO shippingAddress;
+        private String orderType; // 订单类型：purchase(购买) 或 sales(销售)
 
         @lombok.Data
         @lombok.Builder
@@ -618,6 +842,19 @@ public class OrderService {
         public static class ArtisanDTO {
             private String id;
             private String name;
+        }
+
+        @lombok.Data
+        @lombok.Builder
+        @lombok.NoArgsConstructor
+        @lombok.AllArgsConstructor
+        public static class ShippingAddressDTO {
+            private String receiverName;
+            private String receiverMobile;
+            private String region;
+            private String detailAddress;
+            private String postalCode;
+            private String fullAddress;
         }
     }
 }

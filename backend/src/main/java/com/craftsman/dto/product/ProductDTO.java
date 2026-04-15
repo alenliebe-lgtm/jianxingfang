@@ -33,7 +33,20 @@ public class ProductDTO {
     private List<String> tags;
     private Double rating;
     private Integer reviewCount;
+    private Integer salesCount;
     private Integer stock;
     private String status;
     private Long createdAt;
+    private List<ReviewDTO> reviews;
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class ReviewDTO {
+        private String buyerName;
+        private Integer rating;
+        private String content;
+        private Long reviewedAt;
+    }
 }

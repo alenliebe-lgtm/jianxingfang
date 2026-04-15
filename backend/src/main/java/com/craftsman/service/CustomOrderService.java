@@ -105,7 +105,72 @@ public class CustomOrderService {
         return toDTO(order, null);
     }
 
+    @Transactional
+    public CustomOrder ensureOrderForAcceptedProposal(
+            DesignProposal proposal,
+            CustomRequirement requirement,
+            Long operatorId,
+            String role) {
+        if (proposal == null || requirement == null) {
+            throw new RuntimeException("Proposal and requirement are required");
+        }
+        if (!requirement.getId().equals(proposal.getRequirementId())) {
+            throw new RuntimeException("Proposal does not match requirement");
+        }
+
+        CustomOrder existingOrder = orderRepository.findFirstByRequirementIdOrderByCreatedAtDesc(requirement.getId())
+                .orElse(null);
+        String targetStage = mapRequirementStatusToOrderStage(requirement.getStatus());
+        LocalDateTime now = LocalDateTime.now();
+
+        if (existingOrder != null) {
+            boolean changed = false;
+
+            if (existingOrder.getProposalId() == null) {
+                existingOrder.setProposalId(proposal.getId());
+                changed = true;
+            }
+            if (!proposal.getArtisanId().equals(existingOrder.getArtisanId())) {
+                existingOrder.setArtisanId(proposal.getArtisanId());
+                changed = true;
+            }
+            if (!targetStage.equals(existingOrder.getStage())) {
+                existingOrder.setStage(targetStage);
+                changed = true;
+            }
+            changed |= applyStageTimestamps(existingOrder, targetStage, now);
+
+            if (changed) {
+                existingOrder = orderRepository.save(existingOrder);
+                syncRequirementStatus(existingOrder);
+            }
+            return existingOrder;
+        }
+
+        CustomOrder order = CustomOrder.builder()
+                .requirementId(requirement.getId())
+                .proposalId(proposal.getId())
+                .buyerId(requirement.getUserId())
+                .artisanId(proposal.getArtisanId())
+                .stage(targetStage)
+                .build();
+        applyStageTimestamps(order, targetStage, now);
+
+        order = orderRepository.save(order);
+        orderEventPublisher.publishCustomOrderEvent("CUSTOM_ORDER_CREATED", order, null, operatorId, role);
+
+        if (requirement.getAssignedArtisanId() == null) {
+            requirement.setAssignedArtisanId(proposal.getArtisanId());
+            requirementRepository.save(requirement);
+        }
+        syncRequirementStatus(order);
+        return order;
+    }
+
+    @Transactional
     public List<CustomOrderDTO> getOrders(Long userId, String role) {
+        ensureHistoricalOrders(userId, role);
+
         List<CustomOrder> orders;
         if ("admin".equals(role)) {
             orders = orderRepository.findAll();
@@ -462,6 +527,80 @@ public class CustomOrderService {
             requirement.setStatus(CustomRequirement.STATUS_COMPLETED);
         }
         requirementRepository.save(requirement);
+    }
+
+    private void ensureHistoricalOrders(Long userId, String role) {
+        List<CustomRequirement> requirements;
+        if ("admin".equals(role)) {
+            requirements = requirementRepository.findAllByOrderByCreatedAtDesc();
+        } else if ("artisan".equals(role)) {
+            requirements = requirementRepository.findByAssignedArtisanIdOrderByCreatedAtDesc(userId);
+        } else {
+            requirements = requirementRepository.findByUserIdOrderByCreatedAtDesc(userId);
+        }
+
+        for (CustomRequirement requirement : requirements) {
+            if (orderRepository.existsByRequirementId(requirement.getId())) {
+                continue;
+            }
+
+            DesignProposal acceptedProposal = proposalRepository.findByRequirementIdOrderByCreatedAtDesc(requirement.getId())
+                    .stream()
+                    .filter(proposal -> DesignProposal.STATUS_ACCEPTED.equals(proposal.getStatus()))
+                    .findFirst()
+                    .orElse(null);
+
+            if (acceptedProposal != null) {
+                ensureOrderForAcceptedProposal(acceptedProposal, requirement, requirement.getUserId(), "system");
+            }
+        }
+    }
+
+    private String mapRequirementStatusToOrderStage(String requirementStatus) {
+        if (CustomRequirement.STATUS_SHIPPED.equals(requirementStatus)) {
+            return CustomOrder.STAGE_SHIPPED;
+        }
+        if (CustomRequirement.STATUS_COMPLETED.equals(requirementStatus)) {
+            return CustomOrder.STAGE_COMPLETED;
+        }
+        if (CustomRequirement.STATUS_PRODUCING.equals(requirementStatus)
+                || CustomRequirement.STATUS_LOCKED.equals(requirementStatus)) {
+            return CustomOrder.STAGE_PRODUCING;
+        }
+        return CustomOrder.STAGE_COMMUNICATING;
+    }
+
+    private boolean applyStageTimestamps(CustomOrder order, String stage, LocalDateTime now) {
+        boolean changed = false;
+        if (CustomOrder.STAGE_PRODUCING.equals(stage) && order.getProducingStartedAt() == null) {
+            order.setProducingStartedAt(now);
+            changed = true;
+        }
+        if (CustomOrder.STAGE_SHIPPED.equals(stage)) {
+            if (order.getProducingStartedAt() == null) {
+                order.setProducingStartedAt(now);
+                changed = true;
+            }
+            if (order.getShippedAt() == null) {
+                order.setShippedAt(now);
+                changed = true;
+            }
+        }
+        if (CustomOrder.STAGE_COMPLETED.equals(stage)) {
+            if (order.getProducingStartedAt() == null) {
+                order.setProducingStartedAt(now);
+                changed = true;
+            }
+            if (order.getShippedAt() == null) {
+                order.setShippedAt(now);
+                changed = true;
+            }
+            if (order.getCompletedAt() == null) {
+                order.setCompletedAt(now);
+                changed = true;
+            }
+        }
+        return changed;
     }
 
     private void assertCanAccess(CustomOrder order, Long userId, String role) {

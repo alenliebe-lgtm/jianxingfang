@@ -47,6 +47,21 @@ public class Order {
     @Column(name = "tracking_no", length = 64)
     private String trackingNo;
 
+    @Column(name = "receiver_name", length = 64)
+    private String receiverName;
+
+    @Column(name = "receiver_mobile", length = 20)
+    private String receiverMobile;
+
+    @Column(name = "receiver_region", length = 128)
+    private String receiverRegion;
+
+    @Column(name = "receiver_detail_address", length = 255)
+    private String receiverDetailAddress;
+
+    @Column(name = "receiver_postal_code", length = 16)
+    private String receiverPostalCode;
+
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)
     private LocalDateTime createdAt;

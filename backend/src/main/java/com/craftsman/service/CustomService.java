@@ -2,8 +2,10 @@ package com.craftsman.service;
 
 import com.craftsman.entity.CustomRequirement;
 import com.craftsman.entity.DesignProposal;
+import com.craftsman.entity.User;
 import com.craftsman.repository.CustomRequirementRepository;
 import com.craftsman.repository.DesignProposalRepository;
+import com.craftsman.repository.UserRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -22,8 +24,10 @@ public class CustomService {
 
     private final CustomRequirementRepository requirementRepository;
     private final DesignProposalRepository proposalRepository;
+    private final CustomOrderService customOrderService;
     private final ChatService chatService;
     private final ArtisanMatchService artisanMatchService;
+    private final UserRepository userRepository;
     private final ObjectMapper objectMapper;
 
     @Transactional
@@ -51,29 +55,50 @@ public class CustomService {
             }
         }
 
-        Long matchedArtisanId = null;
-        try {
-            ArtisanMatchService.MatchResult result = artisanMatchService.matchArtisans(requirement.getDescription());
-            if (result.getMatches() != null && !result.getMatches().isEmpty()) {
-                List<Long> candidateIds = result.getMatches().stream()
-                        .map(ArtisanMatchService.ArtisanMatchDTO::getArtisanId)
-                        .toList();
-                matchedArtisanId = candidateIds.stream()
-                        .min(Comparator.comparingLong(id -> requirementRepository.countByAssignedArtisanId(id)))
-                        .orElse(candidateIds.get(0));
-                requirement.setAssignedArtisanId(matchedArtisanId);
+        Long matchedArtisanId = parseLongValue(data.get("preferredArtisanId"));
+        if (matchedArtisanId != null) {
+            User preferredArtisan = userRepository.findById(matchedArtisanId)
+                    .filter(User::isArtisan)
+                    .orElseThrow(() -> new RuntimeException("Preferred artisan not found"));
+            requirement.setAssignedArtisanId(preferredArtisan.getId());
+            requirement.setStatus(CustomRequirement.STATUS_COMMUNICATING);
+        } else {
+            try {
+                ArtisanMatchService.MatchResult result = artisanMatchService.matchArtisans(requirement.getDescription());
+                if (result.getMatches() != null && !result.getMatches().isEmpty()) {
+                    List<Long> candidateIds = result.getMatches().stream()
+                            .map(ArtisanMatchService.ArtisanMatchDTO::getArtisanId)
+                            .toList();
+                    matchedArtisanId = candidateIds.stream()
+                            .min(Comparator.comparingLong(id -> requirementRepository.countByAssignedArtisanId(id)))
+                            .orElse(candidateIds.get(0));
+
+                    // 设置为邀请状态，而不是直接分配
+                    requirement.setStatus(CustomRequirement.STATUS_ARTISAN_INVITED);
+                    requirement.setInvitedArtisanId(matchedArtisanId);
+                }
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
         }
 
         CustomRequirement savedReq = requirementRepository.save(requirement);
 
-        if (matchedArtisanId != null) {
+        // 发送邀请通知给匠人
+        if (matchedArtisanId != null && data.containsKey("preferredArtisanId")) {
+            // 指定匠人的情况，直接进入沟通
             chatService.sendTextMessage(
                     savedReq.getId(),
                     matchedArtisanId,
                     userId,
-                    "[System] An artisan has been matched to your requirement. You can start chatting now.");
+                    "[系统] 您的请求已发送给选定的匠人，现在可以开始聊天了。");
+        } else if (matchedArtisanId != null) {
+            // 系统匹配的情况，发送邀请通知
+            chatService.sendRequirementInvitation(
+                    savedReq.getId(),
+                    matchedArtisanId,
+                    userId,
+                    savedReq.getTitle(),
+                    savedReq.getDescription());
         }
 
         return savedReq;
@@ -81,9 +106,20 @@ public class CustomService {
 
     private String generateTitle(String description) {
         if (description == null || description.isBlank()) {
-            return "New requirement";
+            return "新需求";
         }
         return description.length() > 20 ? description.substring(0, 20) + "..." : description;
+    }
+
+    private Long parseLongValue(Object value) {
+        if (value == null) {
+            return null;
+        }
+        String text = value.toString().trim();
+        if (text.isEmpty()) {
+            return null;
+        }
+        return Long.valueOf(text);
     }
 
     public List<CustomRequestDTO> getRequests(Long userId, String role) {
@@ -137,6 +173,7 @@ public class CustomService {
             throw new RuntimeException("status is required");
         }
         boolean valid = CustomRequirement.STATUS_INIT.equals(status)
+                || CustomRequirement.STATUS_ARTISAN_INVITED.equals(status)
                 || CustomRequirement.STATUS_COMMUNICATING.equals(status)
                 || CustomRequirement.STATUS_LOCKED.equals(status)
                 || CustomRequirement.STATUS_PRODUCING.equals(status)
@@ -222,7 +259,9 @@ public class CustomService {
         proposal.setStatus(DesignProposal.STATUS_ACCEPTED);
         proposalRepository.save(proposal);
 
-        updateStatus(proposal.getRequirementId(), CustomRequirement.STATUS_PRODUCING);
+        req.setStatus(CustomRequirement.STATUS_PRODUCING);
+        requirementRepository.save(req);
+        customOrderService.ensureOrderForAcceptedProposal(proposal, req, operatorId, role);
 
         Long senderId = req.getUserId();
 
@@ -230,7 +269,7 @@ public class CustomService {
                 proposal.getRequirementId(),
                 proposal.getArtisanId(),
                 senderId,
-                "[System] Proposal accepted: " + proposal.getTitle());
+                "[系统] 提案已接受：" + proposal.getTitle());
     }
 
     @Transactional
@@ -259,7 +298,7 @@ public class CustomService {
                 proposal.getRequirementId(),
                 proposal.getArtisanId(),
                 senderId,
-                "[System] Proposal rejected, please revise: " + proposal.getTitle());
+                "[系统] 提案已拒绝，请修改：" + proposal.getTitle());
     }
 
     private void requireRole(String actualRole, String... expected) {
@@ -311,9 +350,111 @@ public class CustomService {
                 .build();
     }
 
+    /**
+     * 匠人接受定制需求邀请
+     */
+    @Transactional
+    public void acceptRequirementInvitation(Long requirementId, Long artisanId) {
+        CustomRequirement requirement = requirementRepository.findById(requirementId)
+                .orElseThrow(() -> new RuntimeException("Requirement not found"));
+
+        // 验证当前匠人是否是被邀请的匠人
+        if (requirement.getInvitedArtisanId() == null || !requirement.getInvitedArtisanId().equals(artisanId)) {
+            throw new RuntimeException("No invitation found for this artisan");
+        }
+
+        // 验证状态是否为邀请状态
+        if (!CustomRequirement.STATUS_ARTISAN_INVITED.equals(requirement.getStatus())) {
+            throw new RuntimeException("Requirement is not in invitation status");
+        }
+
+        // 更新状态为沟通中，并设置分配的匠人
+        requirement.setStatus(CustomRequirement.STATUS_COMMUNICATING);
+        requirement.setAssignedArtisanId(artisanId);
+        requirement.setInvitedArtisanId(null); // 清除邀请状态
+        requirementRepository.save(requirement);
+
+        // 发送系统消息通知双方
+        chatService.sendTextMessage(
+                requirementId,
+                artisanId,
+                requirement.getUserId(),
+                "[系统] 匠人已接受您的定制需求邀请，现在可以开始详细沟通了。");
+    }
+
+    /**
+     * 匠人拒绝定制需求邀请
+     */
+    @Transactional
+    public void rejectRequirementInvitation(Long requirementId, Long artisanId) {
+        CustomRequirement requirement = requirementRepository.findById(requirementId)
+                .orElseThrow(() -> new RuntimeException("Requirement not found"));
+
+        // 验证当前匠人是否是被邀请的匠人
+        if (requirement.getInvitedArtisanId() == null || !requirement.getInvitedArtisanId().equals(artisanId)) {
+            throw new RuntimeException("No invitation found for this artisan");
+        }
+
+        // 验证状态是否为邀请状态
+        if (!CustomRequirement.STATUS_ARTISAN_INVITED.equals(requirement.getStatus())) {
+            throw new RuntimeException("Requirement is not in invitation status");
+        }
+
+        // 寻找下一位匠人
+        try {
+            ArtisanMatchService.MatchResult result = artisanMatchService.matchArtisans(requirement.getDescription());
+            if (result.getMatches() != null && !result.getMatches().isEmpty()) {
+                List<Long> candidateIds = result.getMatches().stream()
+                        .map(ArtisanMatchService.ArtisanMatchDTO::getArtisanId)
+                        .filter(id -> !id.equals(artisanId)) // 排除已拒绝的匠人
+                        .toList();
+
+                if (!candidateIds.isEmpty()) {
+                    Long nextArtisanId = candidateIds.stream()
+                            .min(Comparator.comparingLong(id -> requirementRepository.countByAssignedArtisanId(id)))
+                            .orElse(candidateIds.get(0));
+
+                    requirement.setInvitedArtisanId(nextArtisanId);
+                    requirementRepository.save(requirement);
+
+                    // 发送邀请给下一位匠人
+                    chatService.sendRequirementInvitation(
+                            requirementId,
+                            nextArtisanId,
+                            requirement.getUserId(),
+                            requirement.getTitle(),
+                            requirement.getDescription());
+
+                    // 通知原匠人已拒绝
+                    chatService.sendTextMessage(
+                            requirementId,
+                            artisanId,
+                            requirement.getUserId(),
+                            "[系统] 您已拒绝该定制需求，系统正在为您寻找其他合适的匠人。");
+                    return;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        // 如果没有找到其他合适的匠人，重置状态为初始状态
+        requirement.setStatus(CustomRequirement.STATUS_INIT);
+        requirement.setInvitedArtisanId(null);
+        requirementRepository.save(requirement);
+
+        // 通知用户当前匠人已拒绝，正在寻找其他匠人
+        chatService.sendTextMessage(
+                requirementId,
+                artisanId,
+                requirement.getUserId(),
+                "[系统] 当前匠人暂时无法承接您的需求，系统正在为您寻找其他合适的匠人，请耐心等待。");
+    }
+
     private String mapStatus(String status) {
         return switch (status) {
-            case CustomRequirement.STATUS_COMMUNICATING, CustomRequirement.STATUS_INIT -> "communicating";
+            case CustomRequirement.STATUS_INIT -> "init";
+            case CustomRequirement.STATUS_ARTISAN_INVITED -> "artisan_invited";
+            case CustomRequirement.STATUS_COMMUNICATING -> "communicating";
             case CustomRequirement.STATUS_PRODUCING, CustomRequirement.STATUS_LOCKED -> "producing";
             case CustomRequirement.STATUS_SHIPPED -> "shipped";
             case CustomRequirement.STATUS_COMPLETED -> "completed";

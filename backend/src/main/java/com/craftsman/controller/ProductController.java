@@ -34,14 +34,19 @@ public class ProductController {
      */
     @GetMapping
     public ApiResponse<Page<ProductDTO>> getProducts(
+            @RequestParam(required = false) Long artisanId,
             @RequestParam(required = false) Long category,
             @RequestParam(required = false) String search,
             @RequestParam(required = false) BigDecimal minPrice,
             @RequestParam(required = false) BigDecimal maxPrice,
+            @RequestParam(required = false) String material,
+            @RequestParam(required = false) String style,
+            @RequestParam(required = false) String tag,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size) {
 
-        Page<ProductDTO> products = productService.getProducts(category, search, minPrice, maxPrice, page, size);
+        Page<ProductDTO> products = productService.getProducts(
+                artisanId, category, search, minPrice, maxPrice, material, style, tag, page, size);
         return ApiResponse.success(products);
     }
 
@@ -63,6 +68,11 @@ public class ProductController {
     @GetMapping("/categories")
     public ApiResponse<List<ProductCategory>> getCategories() {
         return ApiResponse.success(productService.getCategories());
+    }
+
+    @GetMapping("/filters")
+    public ApiResponse<ProductService.ProductFilterOptionsDTO> getFilterOptions() {
+        return ApiResponse.success(productService.getFilterOptions());
     }
 
     /**

@@ -142,6 +142,38 @@ public class CustomController {
         }
     }
 
+    @PutMapping("/requests/{requirementId}/accept-invitation")
+    public ApiResponse<String> acceptRequirementInvitation(
+            @PathVariable Long requirementId,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        try {
+            User user = getCurrentUser(userDetails);
+            if (!user.isArtisan()) {
+                return ApiResponse.error("Only artisans can accept invitations");
+            }
+            customService.acceptRequirementInvitation(requirementId, user.getId());
+            return ApiResponse.success("Invitation accepted");
+        } catch (Exception e) {
+            return ApiResponse.error(e.getMessage());
+        }
+    }
+
+    @PutMapping("/requests/{requirementId}/reject-invitation")
+    public ApiResponse<String> rejectRequirementInvitation(
+            @PathVariable Long requirementId,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        try {
+            User user = getCurrentUser(userDetails);
+            if (!user.isArtisan()) {
+                return ApiResponse.error("Only artisans can reject invitations");
+            }
+            customService.rejectRequirementInvitation(requirementId, user.getId());
+            return ApiResponse.success("Invitation rejected");
+        } catch (Exception e) {
+            return ApiResponse.error(e.getMessage());
+        }
+    }
+
     private User getCurrentUser(UserDetails userDetails) {
         return userRepository.findByUsername(userDetails.getUsername())
                 .orElseThrow(() -> new RuntimeException("User not found"));

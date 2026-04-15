@@ -70,6 +70,15 @@ public class Product {
     @Column(name = "detail_html", columnDefinition = "text")
     private String detailHtml;
 
+    @Column(name = "material_json", length = 2000)
+    private String materialJson;
+
+    @Column(length = 64)
+    private String style;
+
+    @Column(name = "tags_json", length = 2000)
+    private String tagsJson;
+
     /**
      * 展示最低价
      */

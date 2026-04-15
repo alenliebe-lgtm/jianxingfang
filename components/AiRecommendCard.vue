@@ -1,161 +1,211 @@
 <script setup>
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { getAiRecommendation } from '../services/apiService.js'
+import { onAvatarError, onImageError } from '../services/imageFallback.js'
 
-const props = defineProps({
-  onSelectArtisan: { type: Function, default: null },
-})
+const emit = defineEmits(['productClick', 'selectArtisan'])
 
 const requirement = ref('')
 const result = ref(null)
 const loading = ref(false)
-const error = ref(null)
+const error = ref('')
 
-const handleRecommend = async () => {
-  if (!requirement.value.trim()) {
-    error.value = '请输入您的需求描述'
-    return
-  }
+const loadRecommendation = async () => {
   loading.value = true
-  error.value = null
-  result.value = null
-
+  error.value = ''
   try {
-    const data = await getAiRecommendation(requirement.value)
-    result.value = data
+    result.value = await getAiRecommendation(requirement.value)
   } catch (err) {
-    error.value = err.message || 'AI 推荐服务暂不可用'
+    error.value = err.message || '暂时无法获取推荐结果'
   } finally {
     loading.value = false
   }
 }
 
-const getScoreColor = (score) => {
-  if (score >= 85) return 'text-green-600 bg-green-50 border-green-200'
-  if (score >= 70) return 'text-blue-600 bg-blue-50 border-blue-200'
-  return 'text-yellow-600 bg-yellow-50 border-yellow-200'
+const handleSubmit = async () => {
+  await loadRecommendation()
 }
 
-const getScoreBarColor = (score) => {
-  if (score >= 85) return 'bg-green-500'
-  if (score >= 70) return 'bg-blue-500'
-  return 'bg-yellow-500'
-}
-
-const getRankClass = (idx) => {
-  if (idx === 0) return 'bg-yellow-100 text-yellow-700'
-  if (idx === 1) return 'bg-gray-100 text-gray-600'
-  return 'bg-orange-50 text-orange-600'
-}
-
-const getRankEmoji = (idx) => {
-  if (idx === 0) return '🥇'
-  if (idx === 1) return '🥈'
-  return '🥉'
-}
+onMounted(() => {
+  loadRecommendation()
+})
 </script>
 
 <template>
-  <div class="bg-gradient-to-br from-indigo-50 via-white to-purple-50 rounded-2xl border border-indigo-100 shadow-sm overflow-hidden">
-    <!-- 头部 -->
-    <div class="px-6 py-4 bg-gradient-to-r from-indigo-500 to-purple-600 text-white">
-      <div class="flex items-center space-x-3">
-        <div class="w-10 h-10 rounded-xl bg-white/20 backdrop-blur flex items-center justify-center">
-          <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
-          </svg>
-        </div>
-        <div>
-          <h3 class="font-bold text-lg">AI 智能推荐</h3>
-          <p class="text-indigo-100 text-xs">描述您的需求，AI 为您匹配最佳匠人</p>
-        </div>
-      </div>
-    </div>
+  <section class="overflow-hidden rounded-[2rem] border border-orange-100 bg-[linear-gradient(135deg,#fffaf5_0%,#ffffff_48%,#f8fafc_100%)] shadow-sm">
+    <div class="grid gap-6 p-6 lg:grid-cols-[0.9fr_1.1fr]">
+      <div>
+        <div class="text-xs uppercase tracking-[0.2em] text-artisan-500">Smart Recommendation</div>
+        <h2 class="mt-2 font-serif text-3xl font-bold text-gray-900">更懂你的推荐</h2>
+        <p class="mt-3 text-sm leading-6 text-gray-500">
+          我们会综合你的浏览记录、收藏偏好和下单行为，优先推荐更接近兴趣的作品；如果你补充一句需求描述，结果还会进一步收敛。
+        </p>
 
-    <!-- 输入区域 -->
-    <div class="px-6 py-4">
-      <div class="relative">
-        <textarea v-model="requirement" placeholder="例如：我想定制一个陶瓷花瓶，青花瓷风格，高度30cm左右，用于客厅摆设..." :rows="3" class="w-full border border-gray-200 rounded-xl p-4 text-sm resize-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all placeholder:text-gray-400"></textarea>
-        <div class="absolute bottom-3 right-3 text-xs text-gray-400">{{ requirement.length }}/200</div>
-      </div>
-      <button @click="handleRecommend" :disabled="loading || !requirement.trim()" :class="['mt-3 w-full py-3 rounded-xl font-bold text-sm transition-all duration-200 flex items-center justify-center space-x-2', loading ? 'bg-indigo-400 text-white cursor-wait' : requirement.trim() ? 'bg-gradient-to-r from-indigo-500 to-purple-600 text-white hover:shadow-lg hover:shadow-indigo-200 active:scale-[0.98]' : 'bg-gray-200 text-gray-400 cursor-not-allowed']">
-        <template v-if="loading">
-          <svg class="animate-spin w-5 h-5" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" fill="none" /><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" /></svg>
-          <span>AI 分析中...</span>
-        </template>
-        <template v-else>
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
-          <span>智能推荐</span>
-        </template>
-      </button>
-      <div v-if="error" class="mt-3 p-3 bg-red-50 border border-red-200 rounded-lg text-red-600 text-sm">{{ error }}</div>
-    </div>
-
-    <!-- AI 思考动画 -->
-    <div v-if="loading" class="px-6 pb-4">
-      <div class="bg-white rounded-xl p-4 border border-indigo-100">
-        <div class="flex items-center space-x-3 mb-3">
-          <div class="w-8 h-8 rounded-full bg-gradient-to-r from-indigo-500 to-purple-600 flex items-center justify-center">
-            <svg class="w-4 h-4 text-white animate-pulse" fill="currentColor" viewBox="0 0 20 20"><path d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" /></svg>
+        <div v-if="result?.behaviorSummary" class="mt-5 grid grid-cols-3 gap-3">
+          <div class="rounded-2xl bg-white/90 p-4 shadow-sm ring-1 ring-orange-50">
+            <div class="text-xs text-gray-400">浏览次数</div>
+            <div class="mt-2 text-2xl font-bold text-gray-900">{{ result.behaviorSummary.viewedProducts || 0 }}</div>
           </div>
-          <div class="flex-1">
-            <div class="text-sm font-medium text-gray-800">AI 正在分析您的需求</div>
-            <div class="flex space-x-1 mt-1">
-              <span class="w-2 h-2 bg-indigo-400 rounded-full animate-bounce" style="animation-delay: 0ms"></span>
-              <span class="w-2 h-2 bg-indigo-500 rounded-full animate-bounce" style="animation-delay: 150ms"></span>
-              <span class="w-2 h-2 bg-purple-500 rounded-full animate-bounce" style="animation-delay: 300ms"></span>
+          <div class="rounded-2xl bg-white/90 p-4 shadow-sm ring-1 ring-orange-50">
+            <div class="text-xs text-gray-400">收藏作品</div>
+            <div class="mt-2 text-2xl font-bold text-gray-900">{{ result.behaviorSummary.favoriteProducts || 0 }}</div>
+          </div>
+          <div class="rounded-2xl bg-white/90 p-4 shadow-sm ring-1 ring-orange-50">
+            <div class="text-xs text-gray-400">历史下单</div>
+            <div class="mt-2 text-2xl font-bold text-gray-900">{{ result.behaviorSummary.orderedProducts || 0 }}</div>
+          </div>
+        </div>
+
+        <div v-if="result?.behaviorSummary?.preferenceTags?.length" class="mt-4 flex flex-wrap gap-2">
+          <span
+            v-for="tag in result.behaviorSummary.preferenceTags"
+            :key="tag"
+            class="rounded-full bg-artisan-50 px-3 py-1 text-xs font-medium text-artisan-700"
+          >
+            {{ tag }}
+          </span>
+        </div>
+
+        <div class="mt-5 rounded-2xl border border-gray-100 bg-white p-4 shadow-sm">
+          <div class="text-sm font-medium text-gray-700">补充你的当前需求</div>
+          <textarea
+            v-model="requirement"
+            rows="3"
+            placeholder="例如：最近想找偏东方雅致的陶瓷花器，颜色更克制一些。"
+            class="mt-3 w-full rounded-2xl border border-gray-200 bg-gray-50 px-4 py-3 text-sm leading-6 outline-none transition focus:border-transparent focus:bg-white focus:ring-2 focus:ring-artisan-500"
+          ></textarea>
+          <div class="mt-3 flex items-center justify-between gap-3">
+            <p class="text-xs text-gray-400">不填写也可以，系统会先用你的行为记录生成推荐。</p>
+            <button
+              @click="handleSubmit"
+              :disabled="loading"
+              class="rounded-full bg-gray-900 px-5 py-2 text-sm font-medium text-white transition-colors hover:bg-artisan-600 disabled:cursor-wait disabled:opacity-60"
+            >
+              {{ loading ? '分析中...' : '刷新推荐' }}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <div v-if="loading" class="flex h-full min-h-[18rem] items-center justify-center rounded-[1.5rem] border border-dashed border-gray-200 bg-white/70 text-sm text-gray-400">
+          正在整理你的兴趣画像与推荐结果...
+        </div>
+        <div v-else class="space-y-4">
+          <div class="rounded-[1.5rem] border border-white/70 bg-white/90 p-5 shadow-sm">
+            <div class="flex items-start justify-between gap-4">
+              <div>
+                <div class="text-xs uppercase tracking-[0.18em] text-artisan-500">Recommendation Summary</div>
+                <div class="mt-2 text-base font-semibold text-gray-900">{{ result?.summary || '还没有可展示的推荐总结。' }}</div>
+              </div>
+              <div class="rounded-full bg-artisan-50 px-3 py-1 text-xs font-medium text-artisan-700">
+                行为驱动
+              </div>
             </div>
           </div>
-        </div>
-        <div class="space-y-2">
-          <div class="h-2 bg-gray-100 rounded-full overflow-hidden">
-            <div class="h-full bg-gradient-to-r from-indigo-400 to-purple-500 rounded-full animate-pulse" style="width: 70%"></div>
-          </div>
-          <p class="text-xs text-gray-400">正在匹配匠人技能、商品和销量数据...</p>
-        </div>
-      </div>
-    </div>
 
-    <!-- 推荐结果 -->
-    <div v-if="result && !loading" class="px-6 pb-6">
-      <div class="bg-gradient-to-r from-indigo-50 to-purple-50 rounded-xl p-4 mb-4 border border-indigo-100">
-        <div class="flex items-start space-x-2">
-          <span class="text-lg">🤖</span>
-          <div>
-            <span class="text-xs font-bold text-indigo-600 uppercase tracking-wide">AI 推荐总结</span>
-            <p class="text-sm text-gray-700 mt-1">{{ result.summary }}</p>
+          <div v-if="error" class="rounded-2xl border border-red-100 bg-red-50 px-4 py-3 text-sm text-red-600">
+            {{ error }}
           </div>
-        </div>
-      </div>
-      <div v-if="result.recommendations.length === 0" class="text-center text-gray-500 py-4 text-sm">暂无匹配的匠人，请尝试调整需求描述</div>
-      <div v-else class="space-y-3">
-        <div v-for="(rec, idx) in result.recommendations" :key="rec.artisanId" class="bg-white rounded-xl border border-gray-100 shadow-sm hover:shadow-md transition-all duration-200 overflow-hidden">
-          <div class="p-4">
-            <div class="flex items-start space-x-4">
-              <div :class="['w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm flex-shrink-0', getRankClass(idx)]">{{ getRankEmoji(idx) }}</div>
-              <img :src="rec.avatar || `https://ui-avatars.com/api/?name=${encodeURIComponent(rec.artisanName)}&background=random&size=80`" :alt="rec.artisanName" class="w-12 h-12 rounded-full border-2 border-gray-100 flex-shrink-0 object-cover" />
-              <div class="flex-1 min-w-0">
-                <div class="flex items-center justify-between mb-1">
-                  <h4 class="font-bold text-gray-800">{{ rec.artisanName }}</h4>
-                  <span :class="['px-2 py-0.5 rounded-full text-xs font-bold border', getScoreColor(rec.matchScore)]">匹配 {{ rec.matchScore }}%</span>
+
+          <div class="rounded-[1.5rem] border border-gray-100 bg-white p-5 shadow-sm">
+            <div class="flex items-center justify-between gap-3">
+              <div>
+                <div class="text-xs uppercase tracking-[0.18em] text-artisan-500">Top Products</div>
+                <div class="mt-1 text-lg font-bold text-gray-900">推荐作品</div>
+              </div>
+              <div class="text-xs text-gray-400">优先展示更像你会下单的作品</div>
+            </div>
+
+            <div v-if="!result?.productRecommendations?.length" class="mt-4 rounded-xl border border-dashed border-gray-200 bg-gray-50 px-4 py-10 text-center text-sm text-gray-400">
+              先浏览或收藏一些作品，推荐会越来越贴近你的偏好。
+            </div>
+            <div v-else class="mt-4 grid gap-3 md:grid-cols-2">
+              <button
+                v-for="product in result.productRecommendations"
+                :key="product.productId"
+                @click="emit('productClick', product)"
+                class="group rounded-2xl border border-gray-100 bg-gray-50/80 p-3 text-left transition-all hover:-translate-y-0.5 hover:bg-white hover:shadow-md"
+              >
+                <div class="flex gap-3">
+                  <img
+                    :src="product.image"
+                    @error="onImageError"
+                    :alt="product.name"
+                    class="h-20 w-20 rounded-2xl border border-white object-cover shadow-sm"
+                  />
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-start justify-between gap-3">
+                      <div class="line-clamp-2 font-semibold text-gray-900">{{ product.name }}</div>
+                      <span class="rounded-full bg-artisan-50 px-2.5 py-1 text-[11px] font-medium text-artisan-700">
+                        {{ product.matchScore }}%
+                      </span>
+                    </div>
+                    <div class="mt-1 text-xs text-gray-500">{{ product.artisanName }} · {{ product.category }}</div>
+                    <div class="mt-2 text-sm font-bold text-artisan-600">¥{{ Number(product.price || 0).toLocaleString() }}</div>
+                    <div class="mt-2 line-clamp-2 text-xs leading-5 text-gray-500">{{ product.reason }}</div>
+                  </div>
                 </div>
-                <div class="w-full h-1.5 bg-gray-100 rounded-full mb-2">
-                  <div :class="['h-full rounded-full transition-all duration-700', getScoreBarColor(rec.matchScore)]" :style="{ width: `${rec.matchScore}%` }"></div>
+              </button>
+            </div>
+          </div>
+
+          <div class="rounded-[1.5rem] border border-gray-100 bg-white p-5 shadow-sm">
+            <div class="flex items-center justify-between gap-3">
+              <div>
+                <div class="text-xs uppercase tracking-[0.18em] text-artisan-500">Top Artisans</div>
+                <div class="mt-1 text-lg font-bold text-gray-900">推荐匠人</div>
+              </div>
+              <div class="text-xs text-gray-400">适合进一步沟通与定制</div>
+            </div>
+
+            <div v-if="!result?.recommendations?.length" class="mt-4 rounded-xl border border-dashed border-gray-200 bg-gray-50 px-4 py-10 text-center text-sm text-gray-400">
+              暂时还没有明显偏好的匠人画像。
+            </div>
+            <div v-else class="mt-4 space-y-3">
+              <div
+                v-for="artisan in result.recommendations"
+                :key="artisan.artisanId"
+                class="rounded-2xl border border-gray-100 bg-gray-50/80 p-4"
+              >
+                <div class="flex items-start gap-3">
+                  <img
+                    :src="artisan.avatar || `https://ui-avatars.com/api/?name=${encodeURIComponent(artisan.artisanName)}&background=random`"
+                    @error="onAvatarError"
+                    :alt="artisan.artisanName"
+                    class="h-12 w-12 rounded-full border border-white object-cover shadow-sm"
+                  />
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center justify-between gap-3">
+                      <div class="font-semibold text-gray-900">{{ artisan.artisanName }}</div>
+                      <span class="rounded-full bg-gray-900 px-2.5 py-1 text-[11px] font-medium text-white">{{ artisan.matchScore }}%</span>
+                    </div>
+                    <div class="mt-1 text-xs text-gray-500">{{ artisan.productCount }} 件作品 · 累计成交 {{ artisan.totalSales }}</div>
+                    <div class="mt-2 text-sm leading-6 text-gray-600">{{ artisan.reason }}</div>
+                    <div v-if="artisan.productNames?.length" class="mt-2 flex flex-wrap gap-2">
+                      <span
+                        v-for="name in artisan.productNames"
+                        :key="`${artisan.artisanId}-${name}`"
+                        class="rounded-full bg-white px-2.5 py-1 text-[11px] text-gray-500 shadow-sm ring-1 ring-gray-100"
+                      >
+                        {{ name }}
+                      </span>
+                    </div>
+                  </div>
                 </div>
-                <p class="text-sm text-gray-600 mb-2">💡 {{ rec.reason }}</p>
-                <div class="flex flex-wrap gap-2 text-xs">
-                  <span class="px-2 py-1 bg-gray-50 text-gray-600 rounded-md">📦 {{ rec.productCount }} 款商品</span>
-                  <span class="px-2 py-1 bg-gray-50 text-gray-600 rounded-md">🔥 销量 {{ rec.totalSales }}</span>
-                  <span v-if="rec.productNames.length > 0" class="px-2 py-1 bg-indigo-50 text-indigo-600 rounded-md">🎨 {{ rec.productNames.join('、') }}</span>
+                <div class="mt-4 flex justify-end">
+                  <button
+                    @click="emit('selectArtisan', { id: artisan.artisanId, name: artisan.artisanName, avatar: artisan.avatar })"
+                    class="rounded-full border border-artisan-200 bg-white px-4 py-2 text-sm font-medium text-artisan-700 transition-colors hover:bg-artisan-50"
+                  >
+                    查看这位匠人
+                  </button>
                 </div>
               </div>
             </div>
           </div>
-          <div v-if="onSelectArtisan" class="px-4 py-3 border-t border-gray-50 bg-gray-50/50">
-            <button @click="onSelectArtisan(rec.artisanId)" class="w-full py-2 text-sm font-medium text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors">选择该匠人沟通 →</button>
-          </div>
         </div>
       </div>
     </div>
-  </div>
+  </section>
 </template>

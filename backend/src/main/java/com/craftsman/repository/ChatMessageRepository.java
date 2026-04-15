@@ -25,6 +25,10 @@ public interface ChatMessageRepository extends JpaRepository<ChatMessage, Long> 
      */
     List<ChatMessage> findByRequirementIdAndArtisanIdOrderByCreatedAtAsc(Long requirementId, Long artisanId);
 
+    List<ChatMessage> findByRequirementIdInAndArtisanIdIsNotNullOrderByCreatedAtDesc(List<Long> requirementIds);
+
+    List<ChatMessage> findByRequirementIdInAndArtisanIdOrderByCreatedAtDesc(List<Long> requirementIds, Long artisanId);
+
     /**
      * 查询某个需求中所有参与聊天的匠人ID
      */

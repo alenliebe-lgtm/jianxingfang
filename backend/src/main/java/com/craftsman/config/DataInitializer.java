@@ -6,11 +6,13 @@ import com.craftsman.entity.CommunityPost;
 import com.craftsman.entity.Product;
 import com.craftsman.entity.ProductCategory;
 import com.craftsman.entity.User;
+import com.craftsman.entity.UserAddress;
 import com.craftsman.repository.CommunityPostRepository;
 import com.craftsman.repository.OrderItemRepository;
 import com.craftsman.repository.OrderRepository;
 import com.craftsman.repository.ProductCategoryRepository;
 import com.craftsman.repository.ProductRepository;
+import com.craftsman.repository.UserAddressRepository;
 import com.craftsman.repository.UserRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -36,6 +38,7 @@ public class DataInitializer implements CommandLineRunner {
     private final OrderRepository orderRepository;
     private final OrderItemRepository orderItemRepository;
     private final CommunityPostRepository communityPostRepository;
+    private final UserAddressRepository userAddressRepository;
     private final PasswordEncoder passwordEncoder;
     private final ObjectMapper objectMapper;
 
@@ -50,12 +53,46 @@ public class DataInitializer implements CommandLineRunner {
         if (productRepository.count() == 0) {
             initProducts();
         }
+        if (userAddressRepository.count() == 0) {
+            initAddresses();
+        }
         if (orderRepository.count() == 0) {
             initDemoOrders();
         }
         if (communityPostRepository.count() == 0) {
             initCommunityPosts();
         }
+    }
+
+    private void initAddresses() {
+        User consumer = userRepository.findByUsername("consumer").orElse(null);
+        if (consumer == null) {
+            return;
+        }
+
+        userAddressRepository.save(UserAddress.builder()
+                .userId(consumer.getId())
+                .receiverName("张三")
+                .mobile("13800000001")
+                .region("上海市 浦东新区")
+                .detailAddress("世纪大道 100 号 18 楼")
+                .postalCode("200120")
+                .label("家")
+                .isDefault(1)
+                .build());
+
+        userAddressRepository.save(UserAddress.builder()
+                .userId(consumer.getId())
+                .receiverName("张三")
+                .mobile("13800000001")
+                .region("上海市 徐汇区")
+                .detailAddress("漕溪北路 88 号 6 楼")
+                .postalCode("200030")
+                .label("公司")
+                .isDefault(0)
+                .build());
+
+        log.info("Initialized user addresses");
     }
 
     private void initUsers() {
@@ -193,6 +230,9 @@ public class DataInitializer implements CommandLineRunner {
 
     private void initDemoOrders() {
         User consumer = userRepository.findByUsername("consumer").orElse(null);
+        UserAddress defaultAddress = consumer == null
+                ? null
+                : userAddressRepository.findFirstByUserIdAndIsDefaultAndIsDeleted(consumer.getId(), 1, 0).orElse(null);
         if (consumer == null) {
             return;
         }
@@ -202,17 +242,18 @@ public class DataInitializer implements CommandLineRunner {
             return;
         }
 
-        createDemoOrder(consumer.getId(), products.get(0), 1, Order.STATUS_PENDING_PAYMENT, null, 0);
-        createDemoOrder(consumer.getId(), products.get(1), 1, Order.STATUS_PAID, "wechat", 0);
-        createDemoOrder(consumer.getId(), products.get(2 % products.size()), 2, Order.STATUS_SHIPPED, "wechat", 0);
-        createDemoOrder(consumer.getId(), products.get(3 % products.size()), 1, Order.STATUS_COMPLETED, "alipay", 5);
-        createDemoOrder(consumer.getId(), products.get(0), 1, Order.STATUS_REFUNDED, "wechat", 0);
+        createDemoOrder(consumer.getId(), defaultAddress, products.get(0), 1, Order.STATUS_PENDING_PAYMENT, null, 0);
+        createDemoOrder(consumer.getId(), defaultAddress, products.get(1), 1, Order.STATUS_PAID, "wechat", 0);
+        createDemoOrder(consumer.getId(), defaultAddress, products.get(2 % products.size()), 2, Order.STATUS_SHIPPED, "wechat", 0);
+        createDemoOrder(consumer.getId(), defaultAddress, products.get(3 % products.size()), 1, Order.STATUS_COMPLETED, "alipay", 5);
+        createDemoOrder(consumer.getId(), defaultAddress, products.get(0), 1, Order.STATUS_REFUNDED, "wechat", 0);
 
         log.info("Initialized demo orders for consumer/artisan order dashboards");
     }
 
     private void createDemoOrder(
             Long buyerId,
+            UserAddress address,
             Product product,
             Integer quantity,
             String status,
@@ -228,6 +269,11 @@ public class DataInitializer implements CommandLineRunner {
                 .totalAmount(totalAmount)
                 .status(status)
                 .paymentMethod(paymentMethod)
+                .receiverName(address != null ? address.getReceiverName() : null)
+                .receiverMobile(address != null ? address.getMobile() : null)
+                .receiverRegion(address != null ? address.getRegion() : null)
+                .receiverDetailAddress(address != null ? address.getDetailAddress() : null)
+                .receiverPostalCode(address != null ? address.getPostalCode() : null)
                 .build();
 
         if (Order.STATUS_PAID.equals(status) || Order.STATUS_SHIPPED.equals(status)
@@ -284,50 +330,9 @@ public class DataInitializer implements CommandLineRunner {
         return "ORD" + timestamp + random;
     }
 
-    private void initCommunityPosts() throws Exception {
-        User artisan1 = userRepository.findByUsername("artisan1").orElse(null);
-        User artisan2 = userRepository.findByUsername("artisan2").orElse(null);
-        if (artisan1 == null || artisan2 == null) {
-            return;
-        }
-
-        communityPostRepository.save(CommunityPost.builder()
-                .artisanId(artisan1.getId())
-                .type("dynamic")
-                .title("青花试烧记录")
-                .content("今天完成了新一轮青花釉色试烧，发色和开片都比较稳定，准备继续打磨成品细节。")
-                .imagesJson(objectMapper.writeValueAsString(List.of(
-                        "https://images.unsplash.com/photo-1578749556568-bc2c40e68b61?w=800")))
-                .tagsJson(objectMapper.writeValueAsString(List.of("陶瓷", "创作日常")))
-                .likesCount(28)
-                .commentsCount(6)
-                .build());
-
-        communityPostRepository.save(CommunityPost.builder()
-                .artisanId(artisan1.getId())
-                .type("article")
-                .title("拉坯初学者的三个稳定技巧")
-                .content("把中心找准、控制含水量、减少反复修正，这三个动作比工具更重要。")
-                .imagesJson(objectMapper.writeValueAsString(List.of()))
-                .tagsJson(objectMapper.writeValueAsString(List.of("教程", "陶艺")))
-                .price(new BigDecimal("9.90"))
-                .likesCount(45)
-                .commentsCount(12)
-                .build());
-
-        communityPostRepository.save(CommunityPost.builder()
-                .artisanId(artisan2.getId())
-                .type("course")
-                .title("植鞣皮边油处理小课")
-                .content("整理了一套适合新手的封边流程，重点讲边油、打磨和收边一致性。")
-                .imagesJson(objectMapper.writeValueAsString(List.of(
-                        "https://images.unsplash.com/photo-1548036328-c9fa89d128fa?w=800")))
-                .tagsJson(objectMapper.writeValueAsString(List.of("皮具", "课程")))
-                .price(new BigDecimal("19.90"))
-                .likesCount(17)
-                .commentsCount(3)
-                .build());
-
-        log.info("Initialized community posts");
+    private void initCommunityPosts() {
+        // 已禁用硬编码社区文章初始化
+        // 社区内容应由匠人通过平台自行发布，保持平台内容生态自然生长
+        log.info("Community posts initialization disabled - posts should be created by artisans through the platform");
     }
 }

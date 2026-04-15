@@ -79,22 +79,62 @@ const allSelectableOnPageSelected = computed(() => {
 const getStatusInfo = (status) => statusMap[status] || { label: status, color: 'bg-gray-100 text-gray-600' }
 const isCustomOrder = (order) => order?.orderType === 'custom'
 const isStandardOrder = (order) => !isCustomOrder(order)
+
+// 判断订单是否为买方视角（消费者购买的订单）
+const isBuyerOrder = (order) => {
+  if (order.orderType === 'custom') {
+    // 定制订单：如果没有artisanId或artisanId为空，则为买方视角
+    return !order.artisanId;
+  }
+
+  // 标准订单：如果商品不属于当前用户，则为买方视角
+  if (order.items && order.items.length > 0) {
+    const hasArtisanInfo = order.items.every(item => item.artisanId !== undefined);
+    if (!hasArtisanInfo) return true; // 安全保守：信息不完整时视为买方订单
+
+    const firstArtisanId = order.items[0].artisanId;
+    const allSameArtisan = order.items.every(item => item.artisanId === firstArtisanId);
+
+    // 如果所有商品都属于同一个匠人，但匠人信息存在，则为卖方视角
+    // 否则为买方视角
+    return !allSameArtisan || firstArtisanId === undefined || firstArtisanId === null;
+  }
+
+  return true // 默认视为买方订单
+}
+
+// 判断订单是否为卖方视角（工匠销售的订单）
+const isSellerOrder = (order) => {
+  return !isBuyerOrder(order)
+}
 const canSelectForShipping = (order) => {
   if (props.userRole !== 'artisan' || order?.status !== 'paid') {
     return false
   }
-  
-  // 安全保守策略：如果订单数据中没有明确的商品匠人信息，
-  // 则不允许发货，防止用户身份转换后操作错误订单
+
+  // 区分买方订单和卖方订单
+  // 如果是定制订单，检查是否为卖方视角
+  if (order.orderType === 'custom') {
+    // 定制订单：只有卖方（工匠）可以发货
+    // 假设定制订单中有artisanId字段表示负责工匠
+    return order.artisanId !== undefined && order.artisanId !== null;
+  }
+
+  // 标准订单：检查商品归属
   if (order.items && order.items.length > 0) {
-    // 检查是否所有商品都有artisanId属性
+    // 安全保守策略：如果订单数据中没有明确的商品匠人信息，
+    // 则不允许发货，防止用户身份转换后操作错误订单
     const hasArtisanInfo = order.items.every(item => item.artisanId !== undefined);
     if (!hasArtisanInfo) return false;
-    
+
     // 确保所有商品属于同一个匠人（防止混合订单）
     const firstArtisanId = order.items[0].artisanId;
+    if (firstArtisanId === undefined || firstArtisanId === null) return false;
+
+    // 所有商品必须属于同一个匠人
     return order.items.every(item => item.artisanId === firstArtisanId);
   }
+
   return false
 }
 const isSelected = (orderId) => selectedOrderIds.value.includes(orderId)
@@ -582,6 +622,13 @@ onMounted(async () => {
             <span v-if="isCustomOrder(order)" class="rounded bg-blue-100 px-2 py-0.5 text-blue-700">定制</span>
             <span v-if="isCustomOrder(order) && order.customStage" class="rounded bg-indigo-100 px-2 py-0.5 text-indigo-700">
               {{ getCustomStageLabel(order.customStage) }}
+            </span>
+            <!-- 订单视角标识 -->
+            <span v-if="props.userRole === 'artisan'" :class="[
+              'rounded px-2 py-0.5 text-xs',
+              isSellerOrder(order) ? 'bg-green-100 text-green-700' : 'bg-orange-100 text-orange-700'
+            ]">
+              {{ isSellerOrder(order) ? '卖方订单' : '买方订单' }}
             </span>
           </div>
           <div class="flex items-center gap-3">

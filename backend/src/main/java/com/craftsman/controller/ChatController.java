@@ -133,6 +133,16 @@ public class ChatController {
     private Long resolveTargetArtisanId(User user, CustomRequirement requirement, Long requestedArtisanId, boolean strict) {
         Long assignedArtisanId = requirement.getAssignedArtisanId();
 
+        if (requirement.getUserId().equals(user.getId())) {
+            if (requestedArtisanId != null && assignedArtisanId != null && !assignedArtisanId.equals(requestedArtisanId)) {
+                throw new RuntimeException("无权访问该需求");
+            }
+            if (strict && requestedArtisanId != null && assignedArtisanId == null) {
+                throw new RuntimeException("无权访问该需求");
+            }
+            return requestedArtisanId != null ? requestedArtisanId : assignedArtisanId;
+        }
+
         if (user.isArtisan()) {
             if (requestedArtisanId != null && !user.getId().equals(requestedArtisanId)) {
                 throw new RuntimeException("无权访问该需求");

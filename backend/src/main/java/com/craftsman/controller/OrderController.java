@@ -47,7 +47,8 @@ public class OrderController {
             @AuthenticationPrincipal UserDetails userDetails,
             @RequestBody(required = false) Map<String, Object> body) {
         try {
-            Long userId = getCurrentUserId(userDetails);
+            User user = getCurrentUser(userDetails);
+            Long userId = user.getId();
             Long addressId = body != null && body.get("addressId") != null
                     ? Long.valueOf(body.get("addressId").toString())
                     : null;
@@ -57,7 +58,7 @@ public class OrderController {
             Integer quantity = body != null && body.get("quantity") != null
                     ? Integer.valueOf(body.get("quantity").toString())
                     : null;
-            List<OrderService.OrderDTO> orders = orderService.createOrder(userId, addressId, productId, quantity);
+            List<OrderService.OrderDTO> orders = orderService.createOrder(userId, addressId, productId, quantity, user.getRoleName());
             return ApiResponse.success("Orders created", orders);
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
@@ -95,10 +96,13 @@ public class OrderController {
     @PutMapping("/{id}/ship")
     public ApiResponse<String> shipOrder(
             @PathVariable Long id,
+            @RequestBody(required = false) Map<String, String> body,
             @AuthenticationPrincipal UserDetails userDetails) {
         try {
             User user = getCurrentUser(userDetails);
-            orderService.shipOrder(id, user.getId(), user.getRoleName());
+            String logisticsCompany = body != null ? body.get("company") : null;
+            String trackingNo = body != null ? body.get("trackingNo") : null;
+            orderService.shipOrder(id, user.getId(), user.getRoleName(), logisticsCompany, trackingNo);
             return ApiResponse.success("Order shipped");
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
@@ -113,6 +117,19 @@ public class OrderController {
             User user = getCurrentUser(userDetails);
             orderService.confirmOrder(id, user.getId(), user.getRoleName());
             return ApiResponse.success("Order confirmed");
+        } catch (Exception e) {
+            return ApiResponse.error(e.getMessage());
+        }
+    }
+
+    @PutMapping("/{id}/refund-request")
+    public ApiResponse<String> requestRefund(
+            @PathVariable Long id,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        try {
+            User user = getCurrentUser(userDetails);
+            orderService.requestRefund(id, user.getId(), user.getRoleName());
+            return ApiResponse.success("Refund requested");
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }

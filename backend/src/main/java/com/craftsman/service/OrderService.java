@@ -56,6 +56,11 @@ public class OrderService {
 
     @Transactional
     public List<OrderDTO> createOrder(Long userId, Long addressId, Long productId, Integer quantity) {
+        return createOrder(userId, addressId, productId, quantity, "consumer");
+    }
+
+    @Transactional
+    public List<OrderDTO> createOrder(Long userId, Long addressId, Long productId, Integer quantity, String role) {
         AddressService.AddressSnapshot address = addressService.requireAddressForOrder(userId, addressId);
 
         Map<Long, List<PreparedCartItem>> groupedItems = new LinkedHashMap<>();
@@ -95,6 +100,7 @@ public class OrderService {
                     .orderNo(generateOrderNo())
                     .userId(userId)
                     .totalAmount(totalAmount)
+                    .payAmount(totalAmount)
                     .status(Order.STATUS_PENDING_PAYMENT)
                     .receiverName(address.getReceiverName())
                     .receiverMobile(address.getMobile())
@@ -106,18 +112,23 @@ public class OrderService {
 
             final Long orderId = order.getId();
             List<OrderItem> orderItems = artisanItems.stream()
-                    .map(item -> OrderItem.builder()
-                            .orderId(orderId)
-                            .productId(item.product().getId())
-                            .productName(item.product().getName())
-                            .productImage(item.image())
-                            .price(item.product().getPriceMin())
-                            .quantity(item.quantity())
-                            .build())
+                    .map(item -> {
+                        BigDecimal price = item.product().getPriceMin();
+                        return OrderItem.builder()
+                                .orderId(orderId)
+                                .productId(item.product().getId())
+                                .artisanId(item.product().getArtisanId())
+                                .productName(item.product().getName())
+                                .productImage(item.image())
+                                .price(price)
+                                .quantity(item.quantity())
+                                .subtotal(price.multiply(BigDecimal.valueOf(item.quantity())))
+                                .build();
+                    })
                     .toList();
 
             orderItemRepository.saveAll(orderItems);
-            orderEventPublisher.publishMallOrderEvent("ORDER_CREATED", order, userId, "consumer");
+            orderEventPublisher.publishMallOrderEvent("ORDER_CREATED", order, userId, role);
             createdOrders.add(toOrderDTO(order, orderItems, buyer, artisanItems.isEmpty()
                     ? null
                     : userRepository.findById(artisanItems.get(0).product().getArtisanId()).orElse(null), userId));
@@ -217,7 +228,7 @@ public class OrderService {
 
     @Transactional
     public void payOrder(Long orderId, Long userId, String role, String paymentMethod) {
-        requireRole(role, "consumer");
+        requireRole(role, "consumer", "artisan");
 
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new RuntimeException("Order not found"));
@@ -237,7 +248,7 @@ public class OrderService {
     }
 
     public PaymentSessionDTO preparePaymentSession(Long orderId, Long userId, String role, String paymentMethod) {
-        requireRole(role, "consumer");
+        requireRole(role, "consumer", "artisan");
 
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new RuntimeException("Order not found"));
@@ -270,6 +281,11 @@ public class OrderService {
 
     @Transactional
     public void shipOrder(Long orderId, Long userId, String role) {
+        shipOrder(orderId, userId, role, null, null);
+    }
+
+    @Transactional
+    public void shipOrder(Long orderId, Long userId, String role, String logisticsCompany, String trackingNo) {
         requireRole(role, "artisan");
 
         Order order = orderRepository.findById(orderId)
@@ -295,15 +311,15 @@ public class OrderService {
         }
 
         order.setStatus(Order.STATUS_SHIPPED);
-        order.setLogisticsCompany("SF Express");
-        order.setTrackingNo("SF" + System.currentTimeMillis());
+        order.setLogisticsCompany(hasText(logisticsCompany) ? logisticsCompany.trim() : "SF Express");
+        order.setTrackingNo(hasText(trackingNo) ? trackingNo.trim() : "SF" + System.currentTimeMillis());
         order.setShippedAt(LocalDateTime.now());
         orderRepository.save(order);
         orderEventPublisher.publishMallOrderEvent("ORDER_SHIPPED", order, userId, role);
     }
 
     public void confirmOrder(Long orderId, Long userId, String role) {
-        requireRole(role, "consumer");
+        requireRole(role, "consumer", "artisan");
 
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new RuntimeException("Order not found"));
@@ -318,6 +334,24 @@ public class OrderService {
         orderEventPublisher.publishMallOrderEvent("ORDER_COMPLETED", order, userId, role);
     }
 
+    public void requestRefund(Long orderId, Long userId, String role) {
+        requireRole(role, "consumer", "artisan");
+
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new RuntimeException("Order not found"));
+
+        if (!order.getUserId().equals(userId)) {
+            throw new RuntimeException("No permission to request refund for this order");
+        }
+        if (!Order.STATUS_SHIPPED.equals(order.getStatus())) {
+            throw new RuntimeException("Only shipped orders can be rejected for refund");
+        }
+
+        order.setStatus(Order.STATUS_REFUND_REQUESTED);
+        orderRepository.save(order);
+        orderEventPublisher.publishMallOrderEvent("ORDER_REFUND_REQUESTED", order, userId, role);
+    }
+
     public void refundOrder(Long orderId, String role) {
         requireRole(role, "admin");
 
@@ -326,6 +360,9 @@ public class OrderService {
 
         if (Order.STATUS_REFUNDED.equals(order.getStatus())) {
             throw new RuntimeException("Order is already refunded");
+        }
+        if (!Order.STATUS_REFUND_REQUESTED.equals(order.getStatus())) {
+            throw new RuntimeException("Only refund requested orders can be refunded");
         }
 
         order.setStatus(Order.STATUS_REFUNDED);
@@ -336,7 +373,7 @@ public class OrderService {
 
     @Transactional
     public OrderDTO reviewOrder(Long orderId, Long userId, String role, Integer rating, String content) {
-        requireRole(role, "consumer");
+        requireRole(role, "consumer", "artisan");
 
         if (rating == null || rating < 1 || rating > 5) {
             throw new RuntimeException("Rating must be between 1 and 5");
@@ -379,10 +416,17 @@ public class OrderService {
         return toOrderDTO(order, items, buyer, resolveArtisan(items, productMap, artisanMap), userId);
     }
 
-    private void requireRole(String actualRole, String expectedRole) {
-        if (!expectedRole.equals(actualRole)) {
-            throw new RuntimeException("No permission for this operation");
+    private void requireRole(String actualRole, String... expectedRoles) {
+        for (String expectedRole : expectedRoles) {
+            if (expectedRole.equals(actualRole)) {
+                return;
+            }
         }
+        throw new RuntimeException("No permission for this operation");
+    }
+
+    private boolean hasText(String value) {
+        return value != null && !value.isBlank();
     }
 
     private String normalizeStatusForDb(String status) {
@@ -393,6 +437,7 @@ public class OrderService {
             case "pending_payment" -> Order.STATUS_PENDING_PAYMENT;
             case "paid" -> Order.STATUS_PAID;
             case "shipped" -> Order.STATUS_SHIPPED;
+            case "refund_requested" -> Order.STATUS_REFUND_REQUESTED;
             case "completed" -> Order.STATUS_COMPLETED;
             case "refunded" -> Order.STATUS_REFUNDED;
             default -> status.toUpperCase();
@@ -433,14 +478,25 @@ public class OrderService {
     }
 
     private OrderDTO toOrderDTO(Order order, List<OrderItem> items, User buyer, User artisan, Long currentUserId) {
+        Map<Long, Product> itemProductMap = productRepository.findAllById(
+                        items.stream().map(OrderItem::getProductId).distinct().toList())
+                .stream()
+                .collect(Collectors.toMap(Product::getId, product -> product));
+
         List<OrderDTO.OrderItemDTO> itemDTOs = items.stream()
-                .map(item -> OrderDTO.OrderItemDTO.builder()
-                        .productId(item.getProductId().toString())
-                        .name(item.getProductName())
-                        .price(item.getPrice())
-                        .quantity(item.getQuantity())
-                        .image(item.getProductImage())
-                        .build())
+                .map(item -> {
+                    Product product = itemProductMap.get(item.getProductId());
+                    return OrderDTO.OrderItemDTO.builder()
+                            .productId(item.getProductId().toString())
+                            .artisanId(product != null && product.getArtisanId() != null
+                                    ? product.getArtisanId().toString()
+                                    : null)
+                            .name(item.getProductName())
+                            .price(item.getPrice())
+                            .quantity(item.getQuantity())
+                            .image(item.getProductImage())
+                            .build();
+                })
                 .toList();
 
         OrderDTO.LogisticsDTO logistics = null;
@@ -674,6 +730,7 @@ public class OrderService {
             case Order.STATUS_PENDING_PAYMENT -> "pending_payment";
             case Order.STATUS_PAID -> "paid";
             case Order.STATUS_SHIPPED -> "shipped";
+            case Order.STATUS_REFUND_REQUESTED -> "refund_requested";
             case Order.STATUS_COMPLETED -> "completed";
             case Order.STATUS_REFUNDED -> "refunded";
             default -> status.toLowerCase();
@@ -796,6 +853,7 @@ public class OrderService {
         @lombok.AllArgsConstructor
         public static class OrderItemDTO {
             private String productId;
+            private String artisanId;
             private String name;
             private BigDecimal price;
             private Integer quantity;

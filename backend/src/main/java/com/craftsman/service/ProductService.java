@@ -9,6 +9,7 @@ import com.craftsman.entity.User;
 import com.craftsman.repository.OrderRepository;
 import com.craftsman.repository.ProductCategoryRepository;
 import com.craftsman.repository.ProductRepository;
+import com.craftsman.repository.UserFollowArtisanRepository;
 import com.craftsman.repository.UserRepository;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -42,6 +43,7 @@ public class ProductService {
     private final ProductRepository productRepository;
     private final ProductCategoryRepository categoryRepository;
     private final UserRepository userRepository;
+    private final UserFollowArtisanRepository userFollowArtisanRepository;
     private final OrderRepository orderRepository;
     private final ObjectMapper objectMapper;
 
@@ -221,6 +223,7 @@ public class ProductService {
                 .artisanId(product.getArtisanId().toString())
                 .artisanName(artisan != null ? resolveDisplayName(artisan) : "未知匠人")
                 .artisanAvatar(artisan != null ? artisan.getAvatar() : "")
+                .artisanFollowerCount(Math.toIntExact(userFollowArtisanRepository.countByArtisanId(product.getArtisanId())))
                 .category(categoryName)
                 .material(materials)
                 .style(style)

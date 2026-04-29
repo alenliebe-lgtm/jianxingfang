@@ -140,10 +140,10 @@ const handleSubmit = async (event) => {
       preferredArtisanId: hasPreferredArtisan.value ? props.preferredArtisan.id : undefined,
       preferredArtisanName: hasPreferredArtisan.value ? preferredArtisanName.value : undefined,
     }
-    let requestId = null
+    let result = null
 
     if (isVisitor.value) {
-      requestId = await submitVisitorRequest({
+      result = await submitVisitorRequest({
         ...requestData,
         visitorInfo: {
           name: visitorContact.name.trim(),
@@ -151,12 +151,16 @@ const handleSubmit = async (event) => {
         },
       })
     } else {
-      requestId = await submitCustomRequest(requestData)
+      result = await submitCustomRequest(requestData)
     }
+
+    const requestId = typeof result === 'object' && result !== null ? result.id : result
+    const assignedArtisan = result?.assignedArtisan
 
     emit('success', {
       requestId,
       preferredArtisan: hasPreferredArtisan.value ? props.preferredArtisan : null,
+      assignedArtisan,
     })
     emit('close')
     resetForm()

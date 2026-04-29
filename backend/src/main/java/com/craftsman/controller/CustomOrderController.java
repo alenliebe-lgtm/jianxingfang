@@ -135,6 +135,30 @@ public class CustomOrderController {
         }
     }
 
+    @PutMapping("/{id}/refund-request")
+    public ApiResponse<CustomOrderService.CustomOrderDTO> requestRefund(
+            @PathVariable Long id,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        try {
+            User user = getCurrentUser(userDetails);
+            return ApiResponse.success(customOrderService.requestRefund(id, user.getId(), user.getRoleName()));
+        } catch (Exception e) {
+            return ApiResponse.error(e.getMessage());
+        }
+    }
+
+    @PutMapping("/{id}/refund")
+    public ApiResponse<CustomOrderService.CustomOrderDTO> refund(
+            @PathVariable Long id,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        try {
+            User user = getCurrentUser(userDetails);
+            return ApiResponse.success(customOrderService.refundOrder(id, user.getId(), user.getRoleName()));
+        } catch (Exception e) {
+            return ApiResponse.error(e.getMessage());
+        }
+    }
+
     @PutMapping("/{id}/complete")
     public ApiResponse<CustomOrderService.CustomOrderDTO> complete(
             @PathVariable Long id,

@@ -20,6 +20,10 @@ public class RequirementAccessService {
             return requirement;
         }
 
+        if (requirement.getUserId().equals(user.getId())) {
+            return requirement;
+        }
+
         if (user.isArtisan()) {
             if (requirement.getAssignedArtisanId() == null
                     || !requirement.getAssignedArtisanId().equals(user.getId())) {

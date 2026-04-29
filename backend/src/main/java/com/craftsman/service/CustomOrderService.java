@@ -307,7 +307,7 @@ public class CustomOrderService {
 
     @Transactional
     public CustomOrderDTO markDelivered(Long orderId, Long operatorId, String role, Integer afterSaleDays) {
-        requireRole(role, "consumer");
+        requireRole(role, "consumer", "artisan");
         CustomOrder order = getOrderOrThrow(orderId);
         if (!order.getBuyerId().equals(operatorId)) {
             throw new RuntimeException("No permission to update this order");
@@ -321,6 +321,46 @@ public class CustomOrderService {
         order = orderRepository.save(order);
         CustomLogistics logistics = logisticsRepository.findByOrderId(orderId).orElse(null);
         orderEventPublisher.publishCustomOrderEvent("CUSTOM_ORDER_DELIVERED", order, logistics, operatorId, role);
+        return toDTO(order, logistics);
+    }
+
+    @Transactional
+    public CustomOrderDTO requestRefund(Long orderId, Long operatorId, String role) {
+        requireRole(role, "consumer", "artisan");
+        CustomOrder order = getOrderOrThrow(orderId);
+        if (!order.getBuyerId().equals(operatorId)) {
+            throw new RuntimeException("No permission to request refund for this order");
+        }
+        if (!CustomOrder.STAGE_SHIPPED.equals(order.getStage())) {
+            throw new RuntimeException("Only shipped orders can be rejected for refund");
+        }
+        if (CustomOrder.SUB_STATUS_REFUNDED.equals(order.getSubStatus())) {
+            throw new RuntimeException("Order is already refunded");
+        }
+
+        order.setSubStatus(CustomOrder.SUB_STATUS_REFUND_REQUESTED);
+        order = orderRepository.save(order);
+        CustomLogistics logistics = logisticsRepository.findByOrderId(orderId).orElse(null);
+        orderEventPublisher.publishCustomOrderEvent("CUSTOM_ORDER_REFUND_REQUESTED", order, logistics, operatorId, role);
+        return toDTO(order, logistics);
+    }
+
+    @Transactional
+    public CustomOrderDTO refundOrder(Long orderId, Long operatorId, String role) {
+        requireRole(role, "admin");
+        CustomOrder order = getOrderOrThrow(orderId);
+        if (CustomOrder.SUB_STATUS_REFUNDED.equals(order.getSubStatus())) {
+            throw new RuntimeException("Order is already refunded");
+        }
+        if (!CustomOrder.SUB_STATUS_REFUND_REQUESTED.equals(order.getSubStatus())) {
+            throw new RuntimeException("Only refund requested orders can be refunded");
+        }
+
+        order.setSubStatus(CustomOrder.SUB_STATUS_REFUNDED);
+        order.setCompletedAt(LocalDateTime.now());
+        order = orderRepository.save(order);
+        CustomLogistics logistics = logisticsRepository.findByOrderId(orderId).orElse(null);
+        orderEventPublisher.publishCustomOrderEvent("CUSTOM_ORDER_REFUNDED", order, logistics, operatorId, role);
         return toDTO(order, logistics);
     }
 
@@ -341,7 +381,7 @@ public class CustomOrderService {
 
     @Transactional
     public CustomOrderDTO openAfterSale(Long orderId, Long operatorId, String role, String reason) {
-        requireRole(role, "consumer");
+        requireRole(role, "consumer", "artisan");
         CustomOrder order = getOrderOrThrow(orderId);
         if (!order.getBuyerId().equals(operatorId)) {
             throw new RuntimeException("No permission to update this order");
@@ -610,7 +650,7 @@ public class CustomOrderService {
         if ("artisan".equals(role) && order.getArtisanId().equals(userId)) {
             return;
         }
-        if ("consumer".equals(role) && order.getBuyerId().equals(userId)) {
+        if (("consumer".equals(role) || "artisan".equals(role)) && order.getBuyerId().equals(userId)) {
             return;
         }
         throw new RuntimeException("No permission to access this order");

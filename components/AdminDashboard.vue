@@ -4,9 +4,11 @@ import {
   getAdminCommunityPosts,
   getAdminStats,
   getAllProductsAdmin,
+  getCustomOrders,
   getOrders,
   getPendingArtisans,
   getUsers,
+  refundCustomOrder,
   refundOrder,
   reviewCommunityPost,
   updateProductStatus,
@@ -86,12 +88,23 @@ const loadData = async () => {
     }
 
     if (activeTab.value === 'commerce') {
-      const [productsPage, ordersPage] = await Promise.all([
+      const [productsPage, ordersPage, customOrders] = await Promise.all([
         getAllProductsAdmin(),
         getOrders({ page: 0, size: 100 }),
+        getCustomOrders(),
       ])
       allProducts.value = productsPage?.content || productsPage || []
-      allOrders.value = ordersPage?.content || []
+      const standardOrders = (ordersPage?.content || []).map((order) => ({ ...order, orderType: 'standard', sourceId: order.id }))
+      const normalizedCustomOrders = (customOrders || []).map((order) => ({
+        id: `custom-${order.id}`,
+        sourceId: order.id,
+        orderType: 'custom',
+        orderNo: `CUST-${order.id}`,
+        totalAmount: order.quotedPrice ?? order.budgetMax ?? order.budgetMin ?? '-',
+        status: order.subStatus === 'REFUND_REQUESTED' ? 'refund_requested' : (order.subStatus === 'REFUNDED' ? 'refunded' : 'custom'),
+        buyer: { name: order.buyerName || '-' },
+      }))
+      allOrders.value = [...standardOrders, ...normalizedCustomOrders]
       return
     }
 
@@ -156,10 +169,14 @@ const handleProductStatus = async (id, status) => {
   }, { title: '商品状态调整', tone: status === 0 ? 'danger' : 'primary' })
 }
 
-const handleRefundOrder = async (id) => {
+const handleRefundOrder = async (order) => {
   showConfirm('确定对该订单执行退款吗？', async () => {
     try {
-      await refundOrder(id)
+      if (order.orderType === 'custom') {
+        await refundCustomOrder(order.sourceId)
+      } else {
+        await refundOrder(order.sourceId || order.id)
+      }
       await loadData()
       setNotice('订单已退款')
     } catch (error) {
@@ -209,6 +226,7 @@ const statusClassMap = {
 
 const productStatusLabel = (status) => (status === 'active' ? '在售' : '已下架')
 const productStatusClass = (status) => (status === 'active' ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700')
+const displayOrderStatus = (status) => (status === 'refund_requested' ? '待退款' : orderStatusLabel(status))
 const orderStatusLabel = (status) => ({ pending_payment: '待支付', paid: '待发货', shipped: '已发货', completed: '已完成', refunded: '已退款' }[status] || status)
 </script>
 
@@ -384,10 +402,10 @@ const orderStatusLabel = (status) => ({ pending_payment: '待支付', paid: '待
                   <tr v-for="order in allOrders" :key="order.id">
                     <td class="p-3 text-gray-400">{{ order.orderNo || order.id }}</td>
                     <td class="p-3 font-bold">¥{{ order.totalAmount }}</td>
-                    <td class="p-3">{{ orderStatusLabel(order.status) }}</td>
+                    <td class="p-3">{{ displayOrderStatus(order.status) }}</td>
                     <td class="p-3 text-gray-600">{{ order.buyer?.name || '-' }}</td>
                     <td class="p-3 text-right">
-                      <button v-if="order.status !== 'refunded' && order.status !== 'completed'" @click="handleRefundOrder(order.id)" class="rounded border border-red-200 px-2 py-1 text-xs text-red-500 hover:bg-red-50">退款</button>
+                      <button v-if="order.status === 'refund_requested'" @click="handleRefundOrder(order)" class="rounded border border-red-200 px-2 py-1 text-xs text-red-500 hover:bg-red-50">退款</button>
                     </td>
                   </tr>
                 </tbody>

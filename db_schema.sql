@@ -29,7 +29,8 @@ CREATE TABLE `sys_user` (
   `is_deleted` tinyint DEFAULT '0' COMMENT '逻辑删除: 0-未删除, 1-已删除',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_username` (`username`),
-  UNIQUE KEY `uk_mobile` (`mobile`)
+  UNIQUE KEY `uk_mobile` (`mobile`),
+  KEY `idx_role_status` (`role`, `status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='系统用户表';
 
 -- 匠人档案表 (Artisan Profile - Extension of sys_user)
@@ -121,12 +122,17 @@ CREATE TABLE `custom_requirement` (
   `budget_max` decimal(10,2) DEFAULT NULL COMMENT '预算上限',
   `expected_deadline` date DEFAULT NULL COMMENT '期望交付日期',
   `ref_images` json DEFAULT NULL COMMENT '参考图 JSON ["url1", "url2"]',
-  `status` varchar(32) NOT NULL DEFAULT 'INIT' COMMENT '状态: INIT, COMMUNICATING, LOCKED, COMPLETED, CANCELLED',
+  `status` varchar(32) NOT NULL DEFAULT 'INIT' COMMENT '状态: INIT, ARTISAN_INVITED, COMMUNICATING, LOCKED, PRODUCING, SHIPPED, COMPLETED, CANCELLED',
+  `assigned_artisan_id` bigint DEFAULT NULL COMMENT '智能推荐后分配的匠人',
+  `invited_artisan_id` bigint DEFAULT NULL COMMENT '待确认邀请的匠人',
+  `visitor_info` varchar(255) DEFAULT NULL COMMENT '游客联系信息JSON',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
   `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   KEY `idx_user_id` (`user_id`),
-  KEY `idx_status` (`status`)
+  KEY `idx_status` (`status`),
+  KEY `idx_assigned_artisan_id` (`assigned_artisan_id`),
+  KEY `idx_invited_artisan_id` (`invited_artisan_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='定制需求表';
 
 -- 定制设计方案表 (Custom Design/Proposal)
@@ -144,7 +150,8 @@ CREATE TABLE `custom_design` (
   `status` varchar(32) NOT NULL DEFAULT 'PENDING' COMMENT '状态: DRAFT(草稿), PENDING(待确认), ACCEPTED(已采纳), REJECTED(已拒绝)',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
-  KEY `idx_req_artisan` (`requirement_id`, `artisan_id`)
+  KEY `idx_req_artisan` (`requirement_id`, `artisan_id`),
+  CONSTRAINT `chk_custom_design_quote_price` CHECK (`quote_price` > 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='定制设计方案表';
 
 -- 定制订单流转日志 (State Machine Log)
@@ -202,8 +209,8 @@ CREATE TABLE `custom_communication_log` (
   `order_id` bigint NOT NULL COMMENT '订单ID',
   `requirement_id` bigint DEFAULT NULL COMMENT '需求ID',
   `sender_id` bigint NOT NULL COMMENT '发送者ID',
-  `sender_role` varchar(16) DEFAULT NULL COMMENT '发送者角色: buyer/artisan/admin/system',
-  `type` varchar(16) NOT NULL DEFAULT 'text' COMMENT '消息类型: text/image/voice/system/confirm',
+  `sender_role` varchar(20) DEFAULT NULL COMMENT '发送者角色: buyer/artisan/admin/system',
+  `type` varchar(32) NOT NULL DEFAULT 'text' COMMENT '消息类型: text/image/voice/system/confirm/proposal',
   `content` text COMMENT '消息内容',
   `attachment_urls` json DEFAULT NULL COMMENT '附件URL JSON',
   `confirmation_points` json DEFAULT NULL COMMENT '确认要点 JSON',
@@ -402,6 +409,20 @@ CREATE TABLE `user_favorite_product` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='用户收藏商品表';
 
 -- 用户浏览记录表 (User Product View)
+-- 用户关注匠人表 (User Follow Artisan)
+DROP TABLE IF EXISTS `user_follow_artisan`;
+CREATE TABLE `user_follow_artisan` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+  `user_id` bigint NOT NULL COMMENT '用户ID',
+  `artisan_id` bigint NOT NULL COMMENT '关注的匠人ID',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '关注时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_user_follow_artisan` (`user_id`, `artisan_id`),
+  KEY `idx_user_id` (`user_id`),
+  KEY `idx_artisan_id` (`artisan_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='用户关注匠人表';
+
+-- User Product View
 DROP TABLE IF EXISTS `user_product_view`;
 CREATE TABLE `user_product_view` (
   `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键ID',
@@ -511,27 +532,10 @@ CREATE TABLE `product_tag` (
   KEY `idx_status` (`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='商品标签表';
 
--- 资金流水表 (Finance Transaction)
-CREATE TABLE `artisan_settlement` (
-                                      `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键ID',
-                                      `settlement_no` varchar(64) NOT NULL COMMENT '结算单号',
-                                      `artisan_id` bigint NOT NULL COMMENT '匠人ID',
-                                      `artisan_name` varchar(64) NOT NULL COMMENT '匠人名称',
-                                      `amount` decimal(12,2) NOT NULL COMMENT '结算金额',
-                                      `order_count` int DEFAULT '0' COMMENT '关联订单数',
-                                      `status` varchar(32) NOT NULL DEFAULT 'PENDING' COMMENT '状态: PENDING/PROCESSING/COMPLETED',
-                                      `applied_at` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '申请时间',
-                                      `completed_at` datetime DEFAULT NULL COMMENT '完成时间',
-                                      `remark` varchar(255) DEFAULT NULL COMMENT '备注',
-                                      PRIMARY KEY (`id`),
-                                      UNIQUE KEY `uk_settlement_no` (`settlement_no`),
-                                      KEY `idx_artisan_id` (`artisan_id`),
-                                      KEY `idx_status` (`status`)
-
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='匠人结算表';
+DROP TABLE IF EXISTS `artisan_settlement`;
 DROP TABLE IF EXISTS `finance_transaction`;
 
--- 匠人结算表 (Artisan Settlement)
+-- 资金流水表 (Finance Transaction)
 CREATE TABLE `finance_transaction` (
   `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键ID',
   `order_id` bigint DEFAULT NULL COMMENT '关联订单ID',
@@ -547,5 +551,23 @@ CREATE TABLE `finance_transaction` (
   KEY `idx_artisan_id` (`artisan_id`),
   KEY `idx_created_at` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='资金流水表';
-DROP TABLE IF EXISTS `artisan_settlement`;
+
+-- 匠人结算表 (Artisan Settlement)
+CREATE TABLE `artisan_settlement` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+  `settlement_no` varchar(64) NOT NULL COMMENT '结算单号',
+  `artisan_id` bigint NOT NULL COMMENT '匠人ID',
+  `artisan_name` varchar(64) NOT NULL COMMENT '匠人名称',
+  `amount` decimal(12,2) NOT NULL COMMENT '结算金额',
+  `order_count` int DEFAULT '0' COMMENT '关联订单数',
+  `status` varchar(32) NOT NULL DEFAULT 'PENDING' COMMENT '状态: PENDING/PROCESSING/COMPLETED',
+  `applied_at` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '申请时间',
+  `completed_at` datetime DEFAULT NULL COMMENT '完成时间',
+  `remark` varchar(255) DEFAULT NULL COMMENT '备注',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_settlement_no` (`settlement_no`),
+  KEY `idx_artisan_id` (`artisan_id`),
+  KEY `idx_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='匠人结算表';
+
 SET FOREIGN_KEY_CHECKS = 1;

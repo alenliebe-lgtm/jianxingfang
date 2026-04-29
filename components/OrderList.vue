@@ -1,13 +1,16 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
   confirmOrder,
   getCustomOrders,
   getOrders,
   markCustomOrderDelivered,
+  requestCustomOrderRefund,
+  requestOrderRefund,
   shipOrder,
   submitOrderReview,
   updateCustomOrderStage,
+  updateCustomOrderLogistics,
 } from '../services/apiService.js'
 import { onImageError } from '../services/imageFallback.js'
 import { useDialogFeedback } from '../services/useDialogFeedback.js'
@@ -16,6 +19,7 @@ import PaymentModal from './PaymentModal.vue'
 
 const props = defineProps({
   userRole: { type: String, default: 'consumer' },
+  currentUser: { type: Object, default: () => ({}) },
 })
 
 const emit = defineEmits(['showNotification'])
@@ -24,6 +28,7 @@ const orders = ref([])
 const loading = ref(true)
 const processingId = ref(null)
 const payingOrder = ref(null)
+const shippingOrder = ref(null)
 const reviewOrderId = ref(null)
 const reviewRating = ref(5)
 const reviewContent = ref('')
@@ -33,9 +38,14 @@ const batchShipping = ref(false)
 const { dialog, showConfirm, closeDialog, handleDialogConfirm } = useDialogFeedback()
 
 const filter = ref('all')
+const orderPerspective = ref(props.userRole === 'artisan' ? 'seller' : 'buyer')
 const keyword = ref('')
 const startDate = ref('')
 const endDate = ref('')
+const shippingForm = reactive({
+  company: '',
+  trackingNo: '',
+})
 
 const page = ref(0)
 const size = ref(10)
@@ -45,6 +55,7 @@ const totalElements = ref(0)
 const fallbackItemImage = 'https://ui-avatars.com/api/?name=Custom&background=F3F4F6&color=6B7280'
 
 const statusMap = {
+  refund_requested: { label: '待管理员退款', color: 'bg-orange-100 text-orange-700' },
   pending_payment: { label: '待支付', color: 'bg-red-100 text-red-600' },
   paid: { label: '待发货', color: 'bg-yellow-100 text-yellow-700' },
   shipped: { label: '待收货', color: 'bg-blue-100 text-blue-700' },
@@ -60,6 +71,7 @@ const customStageLabelMap = {
 }
 
 const filterTabs = [
+  { id: 'refund_requested', label: '待退款' },
   { id: 'all', label: '全部' },
   { id: 'pending_payment', label: '待支付' },
   { id: 'paid', label: '待发货' },
@@ -75,6 +87,16 @@ const allSelectableOnPageSelected = computed(() => {
   const selectableIds = orders.value.filter(canSelectForShipping).map((order) => order.id)
   return selectableIds.length > 0 && selectableIds.every((id) => selectedOrderIds.value.includes(id))
 })
+const currentUserId = computed(() => String(props.currentUser?.id || ''))
+const perspectiveTabs = computed(() => {
+  if (props.userRole === 'artisan') {
+    return [
+      { id: 'buyer', label: '买方订单', hint: '我购买的商品' },
+      { id: 'seller', label: '卖方订单', hint: '我售出的商品' },
+    ]
+  }
+  return [{ id: 'buyer', label: '买方订单', hint: '我购买的商品' }]
+})
 
 const getStatusInfo = (status) => statusMap[status] || { label: status, color: 'bg-gray-100 text-gray-600' }
 const isCustomOrder = (order) => order?.orderType === 'custom'
@@ -82,6 +104,24 @@ const isStandardOrder = (order) => !isCustomOrder(order)
 
 // 判断订单是否为买方视角（消费者购买的订单）
 const isBuyerOrder = (order) => {
+  if (props.userRole !== 'artisan') {
+    return true
+  }
+
+  if (currentUserId.value) {
+    const buyerId = order?.buyerId || order?.buyer?.id
+    if (buyerId !== undefined && buyerId !== null && String(buyerId) === currentUserId.value) {
+      return true
+    }
+    const artisanId = order?.artisanId || order?.artisan?.id
+    if (artisanId !== undefined && artisanId !== null && String(artisanId) === currentUserId.value) {
+      return false
+    }
+    if (order.items && order.items.some(item => item.artisanId !== undefined && item.artisanId !== null)) {
+      return !order.items.every(item => String(item.artisanId) === currentUserId.value)
+    }
+  }
+
   if (order.orderType === 'custom') {
     // 定制订单：如果没有artisanId或artisanId为空，则为买方视角
     return !order.artisanId;
@@ -107,8 +147,18 @@ const isBuyerOrder = (order) => {
 const isSellerOrder = (order) => {
   return !isBuyerOrder(order)
 }
+const canActAsBuyer = (order) => props.userRole === 'consumer' || isBuyerOrder(order)
+const matchesOrderPerspective = (order) => {
+  if (orderPerspective.value === 'seller') {
+    return isSellerOrder(order)
+  }
+  return isBuyerOrder(order)
+}
 const canSelectForShipping = (order) => {
   if (props.userRole !== 'artisan' || order?.status !== 'paid') {
+    return false
+  }
+  if (!isSellerOrder(order)) {
     return false
   }
 
@@ -193,6 +243,9 @@ const buildQuery = () => {
 }
 
 const mapCustomStageToStatus = (customOrder) => {
+  const subStatus = (customOrder?.subStatus || '').toUpperCase()
+  if (subStatus === 'REFUND_REQUESTED') return 'refund_requested'
+  if (subStatus === 'REFUNDED') return 'refunded'
   const stage = (customOrder?.stage || '').toUpperCase()
   if (stage === 'SHIPPED') return customOrder?.deliveredAt ? 'completed' : 'shipped'
   if (stage === 'COMPLETED') return 'completed'
@@ -356,6 +409,7 @@ const loadOrders = async () => {
       .filter(matchesCustomOrderFilters)
 
     const merged = [...standardOrders, ...customOrders]
+      .filter(matchesOrderPerspective)
       .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
 
     totalElements.value = merged.length
@@ -406,15 +460,27 @@ const handlePaySuccess = async ({ paymentMethod }) => {
   await loadOrders()
 }
 
-const shipOneOrder = async (order) => {
+const shipOneOrder = async (order, logistics = {}) => {
   if (isCustomOrder(order)) {
+    if (logistics.company || logistics.trackingNo) {
+      await updateCustomOrderLogistics(order.sourceId, {
+        company: logistics.company,
+        trackingNo: logistics.trackingNo,
+        latestStatus: '商家已发货',
+        latestTime: new Date().toISOString().slice(0, 19),
+      })
+    }
     await updateCustomOrderStage(order.sourceId, 'SHIPPED')
     return
   }
-  await shipOrder(order.sourceId)
+  await shipOrder(order.sourceId, logistics)
 }
 
 const handleShip = async (order) => {
+  shippingOrder.value = order
+  shippingForm.company = order.logistics?.company || ''
+  shippingForm.trackingNo = order.logistics?.trackingNo || ''
+  return
   showConfirm(
     '确认发货该订单？将自动生成物流单号。',
     async () => {
@@ -433,6 +499,39 @@ const handleShip = async (order) => {
     },
     { title: '确认发货', confirmText: '确认发货' },
   )
+}
+
+const closeShippingDialog = () => {
+  if (processingId.value) return
+  shippingOrder.value = null
+  shippingForm.company = ''
+  shippingForm.trackingNo = ''
+}
+
+const submitShipping = async () => {
+  const order = shippingOrder.value
+  if (!order || processingId.value) return
+
+  const company = shippingForm.company.trim()
+  const trackingNo = shippingForm.trackingNo.trim()
+  if (!company || !trackingNo) {
+    emit('showNotification', '请填写物流公司和运单号')
+    return
+  }
+
+  processingId.value = order.id
+  try {
+    await shipOneOrder(order, { company, trackingNo })
+    selectedOrderIds.value = selectedOrderIds.value.filter((id) => id !== order.id)
+    emit('showNotification', '发货成功，物流信息已更新')
+    closeShippingDialog()
+    await loadOrders()
+  } catch (error) {
+    console.error('发货失败', error)
+    emit('showNotification', error.message || '发货失败')
+  } finally {
+    processingId.value = null
+  }
 }
 
 const handleBatchShip = async () => {
@@ -498,6 +597,30 @@ const handleConfirm = async (order) => {
   )
 }
 
+const handleRejectReceipt = async (order) => {
+  showConfirm(
+    '确认拒绝收货并申请退款吗？提交后将由管理员审核并退款。',
+    async () => {
+      processingId.value = order.id
+      try {
+        if (isCustomOrder(order)) {
+          await requestCustomOrderRefund(order.sourceId)
+        } else {
+          await requestOrderRefund(order.sourceId)
+        }
+        emit('showNotification', '已提交拒绝收货申请，等待管理员退款')
+        await loadOrders()
+      } catch (error) {
+        console.error('拒绝收货失败', error)
+        emit('showNotification', error.message || '拒绝收货失败')
+      } finally {
+        processingId.value = null
+      }
+    },
+    { title: '拒绝收货', confirmText: '提交申请', tone: 'danger' },
+  )
+}
+
 const handleSubmitReview = async () => {
   if (!reviewOrderId.value) return
   try {
@@ -533,7 +656,14 @@ watch(filter, async () => {
   await loadOrders()
 })
 
+watch(orderPerspective, async () => {
+  page.value = 0
+  clearSelection()
+  await loadOrders()
+})
+
 watch(() => props.userRole, async () => {
+  orderPerspective.value = props.userRole === 'artisan' ? 'seller' : 'buyer'
   page.value = 0
   await loadOrders()
 })
@@ -546,6 +676,30 @@ onMounted(async () => {
 <template>
   <div class="space-y-6 animate-fade-in">
     <div class="flex items-center justify-between">
+      <h2 class="text-2xl font-serif font-bold text-gray-800">
+        {{ orderPerspective === 'seller' ? '卖方订单' : '买方订单' }}
+      </h2>
+      <div class="text-sm text-gray-500">共 {{ totalElements }} 条</div>
+    </div>
+
+    <div v-if="perspectiveTabs.length > 1" class="grid gap-3 md:grid-cols-2">
+      <button
+        v-for="tab in perspectiveTabs"
+        :key="tab.id"
+        @click="orderPerspective = tab.id"
+        :class="[
+          'rounded-2xl border p-4 text-left transition-all',
+          orderPerspective === tab.id
+            ? 'border-artisan-500 bg-artisan-50 text-artisan-700 shadow-sm'
+            : 'border-gray-200 bg-white text-gray-600 hover:border-artisan-200 hover:bg-orange-50/40',
+        ]"
+      >
+        <span class="block text-base font-bold">{{ tab.label }}</span>
+        <span class="mt-1 block text-sm opacity-75">{{ tab.hint }}</span>
+      </button>
+    </div>
+
+    <div v-if="false" class="flex items-center justify-between">
       <h2 class="text-2xl font-serif font-bold text-gray-800">
         {{ userRole === 'artisan' ? '店铺订单管理' : '我的订单' }}
       </h2>
@@ -589,7 +743,7 @@ onMounted(async () => {
       </button>
     </div>
 
-    <div v-if="userRole === 'artisan'" class="flex items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white p-3">
+    <div v-if="userRole === 'artisan' && orderPerspective === 'seller'" class="flex items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white p-3">
       <label class="inline-flex items-center gap-2 text-sm text-gray-600">
         <input
           type="checkbox"
@@ -658,7 +812,7 @@ onMounted(async () => {
 
         <div class="flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 px-6 py-4">
           <div class="text-sm">
-            {{ userRole === 'artisan' ? '订单金额：' : '实付：' }}
+            {{ orderPerspective === 'seller' ? '订单金额：' : '实付：' }}
             <span class="text-lg font-bold text-artisan-600">{{ displayAmount(order.totalAmount) }}</span>
           </div>
           <div class="flex flex-wrap items-center gap-2">
@@ -670,7 +824,7 @@ onMounted(async () => {
             </button>
 
             <button
-              v-if="userRole === 'consumer' && isStandardOrder(order) && order.status === 'pending_payment'"
+              v-if="canActAsBuyer(order) && isStandardOrder(order) && order.status === 'pending_payment'"
               @click="handlePay(order.sourceId, Number(order.totalAmount || 0))"
               class="rounded bg-artisan-500 px-4 py-2 text-sm text-white hover:bg-artisan-600"
             >
@@ -678,7 +832,7 @@ onMounted(async () => {
             </button>
 
             <button
-              v-if="userRole === 'consumer' && order.status === 'shipped'"
+              v-if="canActAsBuyer(order) && order.status === 'shipped'"
               @click="handleConfirm(order)"
               :disabled="processingId === order.id || batchShipping"
               class="rounded bg-gray-800 px-4 py-2 text-sm text-white hover:bg-gray-900 disabled:opacity-50"
@@ -687,7 +841,16 @@ onMounted(async () => {
             </button>
 
             <button
-              v-if="userRole === 'consumer' && isStandardOrder(order) && order.status === 'completed' && !order.review"
+              v-if="canActAsBuyer(order) && order.status === 'shipped'"
+              @click="handleRejectReceipt(order)"
+              :disabled="processingId === order.id || batchShipping"
+              class="rounded border border-red-200 px-4 py-2 text-sm text-red-600 hover:bg-red-50 disabled:opacity-50"
+            >
+              拒绝收货
+            </button>
+
+            <button
+              v-if="canActAsBuyer(order) && isStandardOrder(order) && order.status === 'completed' && !order.review"
               @click="reviewOrderId = order.sourceId"
               class="rounded border border-artisan-500 px-4 py-2 text-sm text-artisan-600 hover:bg-artisan-50"
             >
@@ -695,7 +858,7 @@ onMounted(async () => {
             </button>
 
             <button
-              v-if="userRole === 'artisan' && order.status === 'paid'"
+              v-if="canSelectForShipping(order)"
               @click="handleShip(order)"
               :disabled="processingId === order.id"
               class="rounded bg-artisan-500 px-4 py-2 text-sm text-white hover:bg-artisan-600 disabled:opacity-50"
@@ -703,7 +866,7 @@ onMounted(async () => {
               {{ processingId === order.id ? '处理中...' : '立即发货' }}
             </button>
 
-            <span v-if="userRole === 'artisan' && order.status === 'shipped'" class="rounded border border-gray-200 px-4 py-2 text-sm text-gray-400">
+            <span v-if="userRole === 'artisan' && isSellerOrder(order) && order.status === 'shipped'" class="rounded border border-gray-200 px-4 py-2 text-sm text-gray-400">
               已发货
             </span>
           </div>
@@ -714,7 +877,7 @@ onMounted(async () => {
             <div class="rounded-lg border border-gray-100 bg-white p-4">
               <h4 class="mb-3 font-semibold text-gray-800">订单信息</h4>
               <div class="space-y-1 text-sm text-gray-600">
-                <div v-if="userRole !== 'artisan' && order.artisan">匠人：{{ order.artisan.name }}</div>
+                <div v-if="!isSellerOrder(order) && order.artisan">匠人：{{ order.artisan.name }}</div>
                 <div>订单号：{{ order.orderNo || order.id }}</div>
                 <div>订单类型：{{ isCustomOrder(order) ? '定制订单' : '商城订单' }}</div>
                 <div>状态：{{ getStatusInfo(order.status).label }}</div>
@@ -722,7 +885,7 @@ onMounted(async () => {
                 <div>支付方式：{{ order.paymentMethod || '-' }}</div>
                 <div v-if="isCustomOrder(order) && order.customStage">定制阶段：{{ getCustomStageLabel(order.customStage) }}</div>
                 <div v-if="isCustomOrder(order) && order.customSubStatus">子状态：{{ order.customSubStatus }}</div>
-                <div v-if="userRole === 'artisan' && order.buyer">买家：{{ order.buyer.name }}（{{ order.buyer.mobileMasked || '-' }}）</div>
+                <div v-if="isSellerOrder(order) && order.buyer">买家：{{ order.buyer.name }}（{{ order.buyer.mobileMasked || '-' }}）</div>
               </div>
             </div>
 
@@ -770,7 +933,7 @@ onMounted(async () => {
       <button @click="goNext" :disabled="!canNext" class="rounded border border-gray-300 px-3 py-1.5 text-sm hover:bg-gray-50 disabled:opacity-40">下一页</button>
     </div>
 
-    <div v-if="reviewOrderId && userRole === 'consumer'" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+    <div v-if="reviewOrderId && (userRole === 'consumer' || userRole === 'artisan')" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
       <div class="w-full max-w-md rounded-xl bg-white p-6 shadow-xl animate-fade-in-up">
         <h3 class="mb-4 text-xl font-bold">评价订单</h3>
         <div class="mb-4">
@@ -793,6 +956,54 @@ onMounted(async () => {
         <div class="flex justify-end space-x-3">
           <button @click="reviewOrderId = null" class="rounded px-4 py-2 text-gray-500 hover:bg-gray-100">取消</button>
           <button @click="handleSubmitReview" class="rounded bg-artisan-500 px-4 py-2 text-white hover:bg-artisan-600">提交评价</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="shippingOrder" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+      <div class="w-full max-w-md rounded-xl bg-white p-6 shadow-xl animate-fade-in-up">
+        <div class="mb-5">
+          <div class="text-xs uppercase tracking-[0.18em] text-artisan-500">Shipping</div>
+          <h3 class="mt-1 text-xl font-bold text-gray-900">填写物流信息</h3>
+          <p class="mt-1 text-sm text-gray-500">订单 {{ shippingOrder.orderNo || shippingOrder.id }} 发货前请录入物流公司和运单号。</p>
+        </div>
+
+        <div class="space-y-4">
+          <label class="block">
+            <span class="mb-1 block text-sm font-medium text-gray-700">物流公司</span>
+            <input
+              v-model="shippingForm.company"
+              type="text"
+              class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-artisan-500 focus:ring-2 focus:ring-artisan-100"
+              placeholder="例如：顺丰速运 / 中通快递"
+            />
+          </label>
+          <label class="block">
+            <span class="mb-1 block text-sm font-medium text-gray-700">运单号</span>
+            <input
+              v-model="shippingForm.trackingNo"
+              type="text"
+              class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-artisan-500 focus:ring-2 focus:ring-artisan-100"
+              placeholder="请输入快递运单号"
+            />
+          </label>
+        </div>
+
+        <div class="mt-6 flex justify-end gap-3">
+          <button
+            @click="closeShippingDialog"
+            :disabled="Boolean(processingId)"
+            class="rounded px-4 py-2 text-gray-500 hover:bg-gray-100 disabled:opacity-50"
+          >
+            取消
+          </button>
+          <button
+            @click="submitShipping"
+            :disabled="Boolean(processingId)"
+            class="rounded bg-artisan-500 px-4 py-2 text-white hover:bg-artisan-600 disabled:opacity-50"
+          >
+            {{ processingId ? '发货中...' : '确认发货' }}
+          </button>
         </div>
       </div>
     </div>

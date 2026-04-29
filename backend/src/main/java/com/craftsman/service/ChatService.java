@@ -40,9 +40,7 @@ public class ChatService {
         Map<Long, CustomRequirement> requirementMap = requirements.stream()
                 .collect(Collectors.toMap(CustomRequirement::getId, item -> item));
 
-        List<ChatMessage> messages = currentUser.isArtisan()
-                ? messageRepository.findByRequirementIdInAndArtisanIdOrderByCreatedAtDesc(requirementIds, currentUser.getId())
-                : messageRepository.findByRequirementIdInAndArtisanIdIsNotNullOrderByCreatedAtDesc(requirementIds);
+        List<ChatMessage> messages = messageRepository.findByRequirementIdInAndArtisanIdIsNotNullOrderByCreatedAtDesc(requirementIds);
 
         Map<String, ConversationAccumulator> grouped = new LinkedHashMap<>();
         for (ChatMessage message : messages) {
@@ -179,7 +177,9 @@ public class ChatService {
             return requirementRepository.findAllByOrderByCreatedAtDesc();
         }
         if (currentUser.isArtisan()) {
-            return requirementRepository.findByAssignedArtisanIdOrderByCreatedAtDesc(currentUser.getId());
+            return requirementRepository.findByUserIdOrAssignedArtisanIdOrderByCreatedAtDesc(
+                    currentUser.getId(),
+                    currentUser.getId());
         }
         if (currentUser.isConsumer()) {
             return requirementRepository.findByUserIdOrderByCreatedAtDesc(currentUser.getId());
@@ -192,9 +192,10 @@ public class ChatService {
             return null;
         }
 
-        User target = currentUser.isArtisan()
-                ? userRepository.findById(accumulator.requirement.getUserId()).orElse(null)
-                : userRepository.findById(accumulator.artisanId).orElse(null);
+        boolean currentUserIsBuyer = accumulator.requirement.getUserId().equals(currentUser.getId());
+        User target = currentUserIsBuyer
+                ? userRepository.findById(accumulator.artisanId).orElse(null)
+                : userRepository.findById(accumulator.requirement.getUserId()).orElse(null);
         if (target == null) {
             return null;
         }
@@ -212,7 +213,7 @@ public class ChatService {
                 .targetId(target.getId().toString())
                 .targetName(resolveDisplayName(target))
                 .targetAvatar(target.getAvatar())
-                .targetRole(currentUser.isArtisan() ? "consumer" : "artisan")
+                .targetRole(currentUserIsBuyer ? "artisan" : "consumer")
                 .lastMessagePreview(accumulator.lastMessagePreview != null ? accumulator.lastMessagePreview : "点击开始沟通")
                 .lastMessageType(accumulator.lastMessageType)
                 .lastMessageTimestamp(lastTimestamp)

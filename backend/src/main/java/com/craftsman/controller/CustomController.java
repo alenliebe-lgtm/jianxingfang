@@ -38,7 +38,7 @@ public class CustomController {
         try {
             Long userId = getCurrentUserId(userDetails);
             CustomRequirement req = customService.submitRequest(userId, data);
-            return ApiResponse.success("Requirement submitted", Map.of("id", req.getId().toString()));
+            return ApiResponse.success("Requirement submitted", customService.buildSubmissionResult(req));
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }
@@ -48,7 +48,7 @@ public class CustomController {
     public ApiResponse<Object> submitVisitorRequest(@RequestBody Map<String, Object> data) {
         try {
             CustomRequirement req = customService.submitRequest(0L, data);
-            return ApiResponse.success("Requirement submitted", Map.of("id", req.getId().toString()));
+            return ApiResponse.success("Requirement submitted", customService.buildSubmissionResult(req));
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }
@@ -96,9 +96,9 @@ public class CustomController {
             CustomRequirement requirement = requirementAccessService.requireAccessibleRequirement(id, user);
 
             Long targetArtisanId;
-            if (user.isArtisan()) {
+            if (user.isArtisan() && !requirement.getUserId().equals(user.getId())) {
                 targetArtisanId = user.getId();
-            } else if (user.isConsumer()) {
+            } else if (user.isConsumer() || requirement.getUserId().equals(user.getId())) {
                 targetArtisanId = requirement.getAssignedArtisanId();
                 if (artisanId != null && targetArtisanId != null && !targetArtisanId.equals(artisanId)) {
                     return ApiResponse.error("无权访问该需求");

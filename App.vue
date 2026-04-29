@@ -17,14 +17,18 @@ import {
   getCart,
   addToCart,
   addFavoriteProduct,
+  followArtisan,
   getFavoriteProducts,
+  getFollowedArtisanIds,
   getProductById,
   getAddresses,
   createOrder,
   logout,
   getChatInbox,
   recordProductView,
+  rejectCustomRequestInvitation,
   removeFavoriteProduct,
+  unfollowArtisan,
   updateCustomRequestStatus,
 } from './services/apiService.js'
 
@@ -56,6 +60,7 @@ const isSubmittingBuyNow = ref(false)
 const payingOrder = ref(null)
 const ordersViewKey = ref(0)
 const favoriteProductIds = ref([])
+const followedArtisanIds = ref([])
 
 const activeRequestId = ref(undefined)
 const activeArtisanId = ref(undefined)
@@ -63,6 +68,8 @@ const conversations = ref([])
 const isLoadingConversations = ref(false)
 let conversationFetchSeq = 0
 let inboxPollingTimer = null
+
+const canUseConsumerFeatures = computed(() => userRole.value === 'consumer' || userRole.value === 'artisan')
 
 const showNotification = (message) => {
   notification.value = message
@@ -228,10 +235,11 @@ const handleLogout = () => {
   preferredArtisanForRequest.value = null
   selectedProduct.value = null
   favoriteProductIds.value = []
+  followedArtisanIds.value = []
 }
 
 const updateCartCount = async () => {
-  if (userRole.value !== 'consumer') {
+  if (!canUseConsumerFeatures.value) {
     cartCount.value = 0
     return
   }
@@ -245,7 +253,7 @@ const updateCartCount = async () => {
 }
 
 const loadFavoriteProducts = async () => {
-  if (userRole.value !== 'consumer' || !isLoggedIn.value) {
+  if (!canUseConsumerFeatures.value || !isLoggedIn.value) {
     favoriteProductIds.value = []
     return
   }
@@ -256,6 +264,21 @@ const loadFavoriteProducts = async () => {
   } catch (error) {
     console.error('获取收藏列表失败', error)
     favoriteProductIds.value = []
+  }
+}
+
+const loadFollowedArtisans = async () => {
+  if (!canUseConsumerFeatures.value || !isLoggedIn.value) {
+    followedArtisanIds.value = []
+    return
+  }
+
+  try {
+    const ids = await getFollowedArtisanIds()
+    followedArtisanIds.value = (ids || []).map((id) => String(id))
+  } catch (error) {
+    console.error('获取关注匠人列表失败', error)
+    followedArtisanIds.value = []
   }
 }
 
@@ -272,6 +295,9 @@ const fetchRequests = async () => {
       referenceImages: [],
       status: item.status || 'communicating',
       visitorInfo: item.visitorInfo,
+      assignedArtisanId: item.assignedArtisanId,
+      assignedArtisanName: item.assignedArtisanName,
+      assignedArtisanAvatar: item.assignedArtisanAvatar,
       createdAt: item.createdAt || Date.now(),
     }))
   } catch (error) {
@@ -355,9 +381,10 @@ const startInboxPolling = () => {
 
 
 watch([isLoggedIn, userRole], () => {
-  if (isLoggedIn.value && userRole.value === 'consumer') {
+  if (isLoggedIn.value && canUseConsumerFeatures.value) {
     updateCartCount()
     loadFavoriteProducts()
+    loadFollowedArtisans()
   }
   if (isLoggedIn.value && ['consumer', 'artisan'].includes(userRole.value)) {
     fetchConversations()
@@ -366,6 +393,7 @@ watch([isLoggedIn, userRole], () => {
     activeRequestId.value = undefined
     activeArtisanId.value = undefined
     favoriteProductIds.value = []
+    followedArtisanIds.value = []
   }
   startInboxPolling()
 })
@@ -374,7 +402,7 @@ watch([currentView, userRole, activeRequestId], () => {
   if (currentView.value === 'custom') {
     fetchRequests()
   }
-  if (currentView.value !== 'cart' && userRole.value === 'consumer') {
+  if (currentView.value !== 'cart' && canUseConsumerFeatures.value) {
     updateCartCount()
   }
   if (currentView.value === 'chat') {
@@ -382,8 +410,12 @@ watch([currentView, userRole, activeRequestId], () => {
   }
 })
 
-const handleOpenChat = (requestId) => {
+const handleOpenChat = (request) => {
+  const requestId = typeof request === 'object' ? request.id : request
   activeRequestId.value = requestId
+  activeArtisanId.value = typeof request === 'object' && request.assignedArtisanId
+    ? String(request.assignedArtisanId)
+    : undefined
   currentView.value = 'chat'
   fetchConversations()
 }
@@ -397,7 +429,7 @@ const handleAddToCart = async (product) => {
     showNotification('请先登录后再购买')
     return
   }
-  if (userRole.value === 'artisan' || userRole.value === 'admin') {
+  if (userRole.value === 'admin') {
     showNotification('当前身份不能购买商品')
     return
   }
@@ -428,7 +460,7 @@ const handleProductClick = async (product) => {
     selectedProduct.value = detail
     currentView.value = 'product-detail'
 
-    if (userRole.value === 'consumer') {
+    if (canUseConsumerFeatures.value) {
       try {
         await recordProductView(productId)
       } catch (error) {
@@ -446,9 +478,14 @@ const isSelectedProductFavorite = computed(() =>
   && favoriteProductIds.value.includes(String(selectedProduct.value.id)),
 )
 
+const isSelectedArtisanFollowed = computed(() =>
+  selectedProduct.value?.artisanId != null
+  && followedArtisanIds.value.includes(String(selectedProduct.value.artisanId)),
+)
+
 const handleToggleFavorite = async (product) => {
-  if (userRole.value !== 'consumer') {
-    showNotification('仅消费者可以收藏商品')
+  if (!canUseConsumerFeatures.value) {
+    showNotification('当前身份不能收藏商品')
     return
   }
 
@@ -472,6 +509,44 @@ const handleToggleFavorite = async (product) => {
   } catch (error) {
     console.error('更新收藏失败', error)
     showNotification(error.message || '更新收藏失败')
+  }
+}
+
+const handleToggleArtisanFollow = async (artisanId) => {
+  if (!canUseConsumerFeatures.value) {
+    showNotification('当前身份不能关注匠人')
+    return
+  }
+
+  if (!artisanId) {
+    showNotification('匠人信息异常，无法关注')
+    return
+  }
+
+  const artisanKey = String(artisanId)
+  const exists = followedArtisanIds.value.includes(artisanKey)
+
+  try {
+    const status = exists ? await unfollowArtisan(artisanId) : await followArtisan(artisanId)
+    if (status?.followed) {
+      if (!followedArtisanIds.value.includes(artisanKey)) {
+        followedArtisanIds.value = [...followedArtisanIds.value, artisanKey]
+      }
+      showNotification('已关注匠人')
+    } else {
+      followedArtisanIds.value = followedArtisanIds.value.filter((id) => id !== artisanKey)
+      showNotification('已取消关注')
+    }
+
+    if (selectedProduct.value && String(selectedProduct.value.artisanId) === artisanKey) {
+      selectedProduct.value = {
+        ...selectedProduct.value,
+        artisanFollowerCount: Number(status?.followerCount ?? selectedProduct.value.artisanFollowerCount ?? 0),
+      }
+    }
+  } catch (error) {
+    console.error('更新关注匠人失败', error)
+    showNotification(error.message || '更新关注匠人失败')
   }
 }
 
@@ -503,7 +578,7 @@ const closeBuyNow = () => {
 }
 
 const handleBuyNow = async (product) => {
-  if (userRole.value !== 'consumer') {
+  if (!canUseConsumerFeatures.value) {
     showNotification('当前身份不能直接购买商品')
     return
   }
@@ -642,7 +717,7 @@ const handleViewArtisanCommunity = (artisan) => {
 }
 
 const handleStartCustomRequest = (artisan) => {
-  if (userRole.value === 'artisan' || userRole.value === 'admin') {
+  if (userRole.value === 'admin') {
     showNotification('当前身份不能发起定制需求')
     return
   }
@@ -707,7 +782,7 @@ const activeConversation = computed(() => {
 })
 
 const canReturnToActiveArtisanCatalog = computed(() =>
-  userRole.value === 'consumer'
+  canUseConsumerFeatures.value
   && activeConversation.value?.targetRole === 'artisan'
   && Boolean(activeConversation.value?.artisanId || activeArtisanId.value),
 )
@@ -732,6 +807,9 @@ const navItems = computed(() => {
     label: userRole.value === 'artisan' ? '工作台' : '市集',
     iconType: userRole.value === 'artisan' ? 'dashboard' : 'market',
   })
+  if (userRole.value === 'artisan') {
+    items.push({ view: 'marketplace', label: '市集', iconType: 'market' })
+  }
   items.push({
     view: 'custom',
     label: userRole.value === 'artisan' ? '定制管理' : '我的定制',
@@ -799,15 +877,34 @@ const handleAdvanceStage = async (request) => {
   }
 }
 
+const handleRejectCustomRequest = async (request) => {
+  if (!request?.id || updatingRequestId.value) return
+  if (!window.confirm('确认拒绝这个定制需求吗？系统会尝试重新分配给其他匠人。')) return
+
+  updatingRequestId.value = request.id
+  try {
+    await rejectCustomRequestInvitation(request.id)
+    showNotification('已拒绝该定制需求，系统将尝试重新分配')
+    await fetchRequests()
+    await fetchConversations()
+  } catch (error) {
+    console.error('拒绝定制需求失败', error)
+    showNotification(error.message || '拒绝定制需求失败')
+  } finally {
+    updatingRequestId.value = null
+  }
+}
+
 const handleRequestSuccess = async (payload) => {
-  const artisanName = payload?.preferredArtisan?.name
+  const targetArtisan = payload?.preferredArtisan || payload?.assignedArtisan
+  const artisanName = targetArtisan?.name
   const requestId = payload?.requestId
-  const preferredArtisanId = payload?.preferredArtisan?.id
+  const targetArtisanId = targetArtisan?.id
   preferredArtisanForRequest.value = null
 
-  if (artisanName && userRole.value === 'consumer' && requestId && preferredArtisanId) {
+  if (artisanName && canUseConsumerFeatures.value && requestId && targetArtisanId) {
     activeRequestId.value = String(requestId)
-    activeArtisanId.value = String(preferredArtisanId)
+    activeArtisanId.value = String(targetArtisanId)
     currentView.value = 'chat'
     showNotification(`定制需求已发送给 ${artisanName}，正在进入沟通会话`)
     await fetchConversations()
@@ -823,7 +920,9 @@ const handleRequestSuccess = async (payload) => {
   fetchRequests()
 }
 
-const handleCheckoutSuccess = async (orderCount = 0) => {
+const handleCheckoutSuccess = async (ordersOrCount = 0) => {
+  const createdOrders = Array.isArray(ordersOrCount) ? ordersOrCount : []
+  const orderCount = createdOrders.length || Number(ordersOrCount || 0)
   showNotification('订单提交成功，请尽快支付')
   if (orderCount > 1) {
     showNotification(`已按匠人拆分生成 ${orderCount} 个订单，请尽快支付`)
@@ -831,6 +930,17 @@ const handleCheckoutSuccess = async (orderCount = 0) => {
   await updateCartCount()
   ordersViewKey.value += 1
   currentView.value = 'orders'
+
+  const firstPayableOrder = createdOrders.find((order) => order?.id)
+  if (firstPayableOrder) {
+    payingOrder.value = {
+      id: firstPayableOrder.id,
+      amount: Number(firstPayableOrder.totalAmount || 0),
+    }
+    if (orderCount > 1) {
+      showNotification(`已生成 ${orderCount} 个订单，先支付第一笔，剩余订单可在我的订单中继续支付`)
+    }
+  }
 }
 
 const handleCloseChat = () => {
@@ -885,7 +995,7 @@ const handleCloseChat = () => {
             </div>
 
             <button
-              v-if="userRole === 'consumer'"
+              v-if="canUseConsumerFeatures"
               @click="currentView = 'cart'"
               :class="['relative p-2 rounded-full transition-colors mr-2', currentView === 'cart' ? 'bg-artisan-100 text-artisan-600' : 'text-gray-600 hover:bg-gray-100']"
             >
@@ -921,12 +1031,14 @@ const handleCloseChat = () => {
         v-if="currentView === 'home' && (userRole === 'consumer' || userRole === 'visitor') || currentView === 'marketplace'"
         :userRole="userRole"
         :artisan-filter="marketplaceArtisanFilter"
+        :followed-artisan-ids="followedArtisanIds"
         @product-click="handleProductClick"
         @add-to-cart="handleAddToCart"
         @customize="openCustomRequest"
         @clear-artisan-filter="clearMarketplaceArtisanFilter"
         @view-artisan-catalog="handleViewArtisan"
         @view-artisan-community="handleViewArtisanCommunity"
+        @toggle-artisan-follow="handleToggleArtisanFollow"
       />
 
       <ProductDetail
@@ -934,12 +1046,15 @@ const handleCloseChat = () => {
         :product="selectedProduct"
         :userRole="userRole"
         :isFavorite="isSelectedProductFavorite"
-        @back="currentView = 'home'"
+        :isArtisanFollowed="isSelectedArtisanFollowed"
+        :artisanFollowerCount="Number(selectedProduct?.artisanFollowerCount || 0)"
+        @back="currentView = userRole === 'artisan' ? 'marketplace' : 'home'"
         @add-to-cart="handleAddToCart"
         @buy-now="handleBuyNow"
         @customize-similar="handleCustomizeSimilar"
         @view-artisan="handleViewArtisan"
         @toggle-favorite="handleToggleFavorite"
+        @toggle-artisan-follow="handleToggleArtisanFollow"
       />
 
       <ArtisanDashboard v-if="currentView === 'home' && userRole === 'artisan'" :user="currentUser" />
@@ -959,7 +1074,7 @@ const handleCloseChat = () => {
             {{ userRole === 'artisan' ? '定制需求管理' : '我的定制单' }}
           </h2>
           <button
-            v-if="userRole !== 'artisan'"
+            v-if="userRole !== 'visitor'"
             @click="openCustomRequest"
             class="bg-gray-900 text-white px-6 py-2 rounded-lg hover:bg-gray-800 transition-colors flex items-center"
           >
@@ -1023,7 +1138,15 @@ const handleCloseChat = () => {
                   >
                     {{ updatingRequestId === request.id ? '更新中...' : getStageActionLabel(getNextStage(request.status)) }}
                   </button>
-                  <button @click="handleOpenChat(request.id)" class="text-sm font-medium text-white bg-artisan-500 hover:bg-artisan-600 px-4 py-1.5 rounded-lg transition-colors flex items-center shadow-sm">
+                  <button
+                    v-if="userRole === 'artisan' && String(request.assignedArtisanId || '') === String(currentUser.id || '') && ['communicating', 'artisan_invited', 'init'].includes(request.status)"
+                    @click="handleRejectCustomRequest(request)"
+                    :disabled="updatingRequestId === request.id"
+                    class="text-sm font-medium text-red-600 bg-white hover:bg-red-50 disabled:opacity-50 px-4 py-1.5 rounded-lg transition-colors border border-red-200"
+                  >
+                    {{ updatingRequestId === request.id ? '处理中...' : '拒绝' }}
+                  </button>
+                  <button @click="handleOpenChat(request)" class="text-sm font-medium text-white bg-artisan-500 hover:bg-artisan-600 px-4 py-1.5 rounded-lg transition-colors flex items-center shadow-sm">
                     <svg class="w-4 h-4 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"></path></svg>
                     {{ userRole === 'artisan' ? '处理需求' : '沟通详情' }}
                   </button>
@@ -1128,12 +1251,12 @@ const handleCloseChat = () => {
         </div>
       </div>
 
-      <div v-if="currentView === 'cart' && userRole === 'consumer'" class="animate-fade-in pb-20">
-        <CartView @checkout-success="handleCheckoutSuccess" @continue-shopping="currentView = 'home'" />
+      <div v-if="currentView === 'cart' && canUseConsumerFeatures" class="animate-fade-in pb-20">
+        <CartView @checkout-success="handleCheckoutSuccess" @continue-shopping="currentView = userRole === 'artisan' ? 'marketplace' : 'home'" />
       </div>
 
       <div v-if="currentView === 'orders' && userRole !== 'visitor'" class="animate-fade-in pb-20">
-        <OrderList :key="ordersViewKey" @show-notification="showNotification" :userRole="userRole === 'artisan' ? 'artisan' : 'consumer'" />
+        <OrderList :key="ordersViewKey" @show-notification="showNotification" :userRole="userRole === 'artisan' ? 'artisan' : 'consumer'" :currentUser="currentUser" />
       </div>
     </main>
 

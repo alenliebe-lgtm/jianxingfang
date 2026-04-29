@@ -98,4 +98,6 @@ public class CustomOrder {
     public static final String STAGE_PRODUCING = "PRODUCING";
     public static final String STAGE_SHIPPED = "SHIPPED";
     public static final String STAGE_COMPLETED = "COMPLETED";
+    public static final String SUB_STATUS_REFUND_REQUESTED = "REFUND_REQUESTED";
+    public static final String SUB_STATUS_REFUNDED = "REFUNDED";
 }

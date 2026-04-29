@@ -27,6 +27,8 @@ public interface CustomRequirementRepository extends JpaRepository<CustomRequire
      */
     List<CustomRequirement> findByAssignedArtisanIdOrderByCreatedAtDesc(Long assignedArtisanId);
 
+    List<CustomRequirement> findByUserIdOrAssignedArtisanIdOrderByCreatedAtDesc(Long userId, Long assignedArtisanId);
+
     /**
      * 统计指定匠人当前被分配的需求数（用于负载均衡）
      */

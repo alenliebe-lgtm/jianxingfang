@@ -25,6 +25,7 @@ public class ProductDTO {
     private String artisanId;
     private String artisanName;
     private String artisanAvatar;
+    private Integer artisanFollowerCount;
     private String category;
     private List<String> material;
     private String style;

@@ -14,14 +14,19 @@ import AiRecommendCard from './AiRecommendCard.vue'
 const props = defineProps({
   userRole: { type: String, default: 'consumer' },
   artisanFilter: { type: Object, default: null },
+  followedArtisanIds: { type: Array, default: () => [] },
 })
 
-const emit = defineEmits(['productClick', 'addToCart', 'customize', 'clearArtisanFilter', 'viewArtisanCommunity', 'viewArtisanCatalog'])
+const emit = defineEmits(['productClick', 'addToCart', 'customize', 'clearArtisanFilter', 'viewArtisanCommunity', 'viewArtisanCatalog', 'toggleArtisanFollow'])
 
 const products = ref([])
 const artisans = ref([])
 const artisanCommunityPosts = ref([])
 const loading = ref(true)
+const currentPage = ref(0)
+const pageSize = ref(12)
+const totalProducts = ref(0)
+const totalPages = ref(0)
 
 // 轮播图广告
 const bannerAds = ref([])
@@ -38,6 +43,7 @@ const selectedTag = ref('')
 const selectedPriceRange = ref('')
 
 const isVisitor = computed(() => props.userRole === 'visitor')
+const canFollowArtisan = computed(() => props.userRole === 'consumer' || props.userRole === 'artisan')
 const hasPinnedArtisanFilter = computed(() => Boolean(props.artisanFilter?.id))
 const pinnedArtisanName = computed(() => props.artisanFilter?.name || '该匠人')
 const pinnedArtisanMeta = computed(() =>
@@ -54,7 +60,7 @@ const artisanPortfolioStats = computed(() => {
     }
   }
 
-  const productCount = products.value.length
+  const productCount = totalProducts.value || products.value.length
   const totalSales = products.value.reduce((sum, product) => sum + Number(product.salesCount || 0), 0)
   const totalReviews = products.value.reduce((sum, product) => sum + Number(product.reviewCount || 0), 0)
   const ratingScore = products.value.reduce((sum, product) => {
@@ -107,6 +113,20 @@ const artisanProfileSummary = computed(() => {
 })
 
 const latestCommunityPosts = computed(() => artisanCommunityPosts.value.slice(0, 2))
+const canPrevPage = computed(() => currentPage.value > 0)
+const canNextPage = computed(() => currentPage.value + 1 < totalPages.value)
+const isFollowingArtisan = (artisanId) => props.followedArtisanIds.map((id) => String(id)).includes(String(artisanId))
+const paginationPages = computed(() => {
+  const total = totalPages.value
+  if (total <= 1) return []
+
+  const page = currentPage.value
+  const start = Math.max(0, Math.min(page - 2, total - 5))
+  const end = Math.min(total, start + 5)
+  return Array.from({ length: end - start }, (_, index) => start + index)
+})
+const productRangeStart = computed(() => totalProducts.value === 0 ? 0 : currentPage.value * pageSize.value + 1)
+const productRangeEnd = computed(() => Math.min((currentPage.value + 1) * pageSize.value, totalProducts.value))
 
 const priceRangeOptions = [
   { value: '', label: '全部价格' },
@@ -181,6 +201,8 @@ const loadData = async () => {
         material: selectedMaterial.value || undefined,
         style: selectedStyle.value || undefined,
         tag: selectedTag.value || undefined,
+        page: currentPage.value,
+        size: pageSize.value,
       }),
       getPopularArtisans(),
     ])
@@ -192,10 +214,19 @@ const loadData = async () => {
     if (activeSort.value === 'newest') sorted.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
 
     products.value = sorted
+    totalProducts.value = Number(prodsPage.totalElements ?? sorted.length)
+    totalPages.value = Number(prodsPage.totalPages ?? 1)
+    if (totalPages.value > 0 && currentPage.value >= totalPages.value) {
+      currentPage.value = totalPages.value - 1
+      await loadData()
+      return
+    }
     artisans.value = arts || []
   } catch (error) {
     console.error('加载商城数据失败', error)
     products.value = []
+    totalProducts.value = 0
+    totalPages.value = 0
   } finally {
     loading.value = false
   }
@@ -238,17 +269,35 @@ onUnmounted(() => {
 })
 
 watch([category, searchQuery, selectedMaterial, selectedStyle, selectedTag, selectedPriceRange], () => {
+  currentPage.value = 0
   loadData()
 })
 
 watch(() => props.artisanFilter?.id, () => {
+  currentPage.value = 0
   loadData()
   loadArtisanCommunityPosts()
 })
 
 const handleSortChange = (sortType) => {
   activeSort.value = sortType
+  currentPage.value = 0
   loadData()
+}
+
+const goToPage = (page) => {
+  if (page < 0 || page >= totalPages.value || page === currentPage.value || loading.value) return
+  currentPage.value = page
+  loadData()
+  document.getElementById('market-grid')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+const goPrevPage = () => {
+  if (canPrevPage.value) goToPage(currentPage.value - 1)
+}
+
+const goNextPage = () => {
+  if (canNextPage.value) goToPage(currentPage.value + 1)
 }
 
 const scrollToGrid = () => {
@@ -263,6 +312,7 @@ const clearFilters = () => {
   selectedTag.value = ''
   selectedPriceRange.value = ''
   activeSort.value = 'default'
+  currentPage.value = 0
 }
 
 const hasActiveFilter = computed(() => Boolean(
@@ -334,7 +384,7 @@ const handleBannerClick = () => {
 </script>
 
 <template>
-  <div class="space-y-12 animate-fade-in pb-20">
+  <div class="space-y-8 animate-fade-in pb-20">
     <!-- 轮播图广告区域 -->
     <div class="group relative h-96 overflow-hidden rounded-2xl shadow-2xl">
       <!-- 图片背景 -->
@@ -421,7 +471,7 @@ const handleBannerClick = () => {
     </div>
 
     <AiRecommendCard
-      v-if="props.userRole === 'consumer'"
+      v-if="props.userRole === 'consumer' || props.userRole === 'artisan'"
       @product-click="emit('productClick', $event)"
       @select-artisan="emit('viewArtisanCatalog', $event)"
     />
@@ -465,12 +515,21 @@ const handleBannerClick = () => {
 
           <div class="flex items-center justify-between border-t border-gray-100 bg-gray-50/80 px-4 py-3">
             <span class="text-[11px] text-gray-400">从作品和内容两条线认识这位匠人</span>
-            <button
-              @click="emit('viewArtisanCommunity', artisan)"
-              class="rounded-full border border-artisan-200 bg-white px-3 py-1.5 text-xs font-medium text-artisan-700 transition-colors hover:bg-artisan-50"
-            >
-              看社区
-            </button>
+            <div class="flex items-center gap-2">
+              <button
+                v-if="canFollowArtisan"
+                @click="emit('toggleArtisanFollow', artisan.id)"
+                class="rounded-full border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:border-artisan-300 hover:text-artisan-700"
+              >
+                {{ isFollowingArtisan(artisan.id) ? '已关注' : '关注' }}
+              </button>
+              <button
+                @click="emit('viewArtisanCommunity', artisan)"
+                class="rounded-full border border-artisan-200 bg-white px-3 py-1.5 text-xs font-medium text-artisan-700 transition-colors hover:bg-artisan-50"
+              >
+                看社区
+              </button>
+            </div>
           </div>
         </article>
       </div>
@@ -649,6 +708,16 @@ const handleBannerClick = () => {
         </div>
       </div>
 
+      <div class="mb-4 flex flex-col gap-2 text-sm text-gray-500 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          共 {{ totalProducts }} 件作品
+          <span v-if="totalProducts > 0">，当前显示 {{ productRangeStart }}-{{ productRangeEnd }}</span>
+        </div>
+        <div v-if="totalPages > 1" class="text-xs text-gray-400">
+          第 {{ currentPage + 1 }} / {{ totalPages }} 页
+        </div>
+      </div>
+
       <div v-if="loading" class="grid grid-cols-2 gap-6 md:grid-cols-4">
         <div v-for="i in 4" :key="i" class="h-72 animate-pulse rounded-xl bg-gray-100"></div>
       </div>
@@ -704,6 +773,39 @@ const handleBannerClick = () => {
               </button>
             </div>
           </div>
+        </div>
+      </div>
+
+      <div v-if="!loading && totalPages > 1" class="mt-8 flex flex-col items-center justify-between gap-4 rounded-2xl border border-gray-100 bg-white px-4 py-4 shadow-sm sm:flex-row">
+        <div class="text-sm text-gray-500">
+          共 {{ totalProducts }} 件作品，当前第 {{ currentPage + 1 }} 页
+        </div>
+        <div class="flex items-center gap-2">
+          <button
+            @click="goPrevPage"
+            :disabled="!canPrevPage"
+            class="rounded-full border border-gray-200 px-4 py-2 text-sm text-gray-600 transition-colors hover:border-artisan-300 hover:text-artisan-600 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            上一页
+          </button>
+          <button
+            v-for="page in paginationPages"
+            :key="page"
+            @click="goToPage(page)"
+            :class="[
+              'h-9 min-w-9 rounded-full px-3 text-sm font-medium transition-colors',
+              page === currentPage ? 'bg-gray-900 text-white shadow-sm' : 'border border-gray-200 text-gray-600 hover:border-artisan-300 hover:text-artisan-600'
+            ]"
+          >
+            {{ page + 1 }}
+          </button>
+          <button
+            @click="goNextPage"
+            :disabled="!canNextPage"
+            class="rounded-full border border-gray-200 px-4 py-2 text-sm text-gray-600 transition-colors hover:border-artisan-300 hover:text-artisan-600 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            下一页
+          </button>
         </div>
       </div>
     </div>

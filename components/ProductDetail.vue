@@ -6,9 +6,11 @@ const props = defineProps({
   product: { type: Object, required: true },
   userRole: { type: String, default: 'consumer' },
   isFavorite: { type: Boolean, default: false },
+  isArtisanFollowed: { type: Boolean, default: false },
+  artisanFollowerCount: { type: Number, default: 0 },
 })
 
-const emit = defineEmits(['back', 'addToCart', 'buyNow', 'customizeSimilar', 'viewArtisan', 'toggleFavorite'])
+const emit = defineEmits(['back', 'addToCart', 'buyNow', 'customizeSimilar', 'viewArtisan', 'toggleFavorite', 'toggleArtisanFollow'])
 
 const activeImage = ref('')
 const isZoomed = ref(false)
@@ -19,10 +21,12 @@ watch(() => props.product, (product) => {
 }, { immediate: true })
 
 const isVisitor = computed(() => props.userRole === 'visitor')
-const canFavorite = computed(() => props.userRole === 'consumer')
+const canFavorite = computed(() => props.userRole === 'consumer' || props.userRole === 'artisan')
+const canFollowArtisan = computed(() => props.userRole === 'consumer' || props.userRole === 'artisan')
 const reviewList = computed(() => props.product?.reviews || [])
 const safeRating = computed(() => Number(props.product?.rating || 0))
 const filledStars = computed(() => Math.round(safeRating.value))
+const displayedFollowerCount = computed(() => Number(props.artisanFollowerCount || props.product?.artisanFollowerCount || 0))
 </script>
 
 <template>
@@ -124,7 +128,19 @@ const filledStars = computed(() => Math.round(safeRating.value))
         <div class="flex-1">
           <div class="text-xs uppercase tracking-wider text-gray-500">创作者</div>
           <div class="font-bold text-gray-800">{{ product.artisanName }}</div>
+          <div class="mt-0.5 text-xs text-gray-400">{{ displayedFollowerCount }} 人关注</div>
         </div>
+        <button
+          @click="emit('toggleArtisanFollow', product.artisanId)"
+          :disabled="!canFollowArtisan"
+          :class="[
+            'rounded px-3 py-1.5 text-xs font-semibold transition-colors',
+            props.isArtisanFollowed ? 'bg-artisan-50 text-artisan-700' : 'bg-gray-900 text-white hover:bg-black',
+            canFollowArtisan ? '' : 'cursor-not-allowed opacity-50'
+          ]"
+        >
+          {{ props.isArtisanFollowed ? '已关注' : '关注' }}
+        </button>
         <button @click="emit('viewArtisan', product.artisanId)" class="rounded border border-gray-300 px-3 py-1.5 text-xs transition-colors hover:border-gray-400 hover:bg-white">
           查看主页
         </button>

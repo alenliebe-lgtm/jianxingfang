@@ -35,6 +35,9 @@ public class OrderItem {
     @Column(name = "product_id", nullable = false)
     private Long productId;
 
+    @Column(name = "artisan_id", nullable = false)
+    private Long artisanId;
+
     /**
      * 商品名称
      */
@@ -58,4 +61,7 @@ public class OrderItem {
      */
     @Column(nullable = false)
     private Integer quantity;
+
+    @Column(nullable = false, precision = 10, scale = 2)
+    private BigDecimal subtotal;
 }

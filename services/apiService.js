@@ -291,7 +291,7 @@ export const createOrder = async (payload = {}) => {
         method: 'POST',
         body: JSON.stringify(requestBody),
     });
-    return res.data;
+    return Array.isArray(res.data) ? res.data.map(normalizeOrder) : res.data;
 };
 
 export const prepareOrderPayment = async (orderId, paymentMethod = 'wechat') => {
@@ -305,14 +305,21 @@ export const payOrder = async (orderId, paymentMethod = 'wechat') => {
     });
 };
 
-export const shipOrder = async (orderId) => {
+export const shipOrder = async (orderId, logistics = {}) => {
     await request(`/api/orders/${orderId}/ship`, {
         method: 'PUT',
+        body: JSON.stringify(logistics),
     });
 };
 
 export const confirmOrder = async (orderId) => {
     await request(`/api/orders/${orderId}/confirm`, {
+        method: 'PUT',
+    });
+};
+
+export const requestOrderRefund = async (orderId) => {
+    await request(`/api/orders/${orderId}/refund-request`, {
         method: 'PUT',
     });
 };
@@ -335,7 +342,7 @@ export const submitCustomRequest = async (data) => {
         method: 'POST',
         body: JSON.stringify(data),
     });
-    return res.data.id;
+    return res.data;
 };
 
 export const submitVisitorRequest = async (data) => {
@@ -343,7 +350,7 @@ export const submitVisitorRequest = async (data) => {
         method: 'POST',
         body: JSON.stringify(data),
     });
-    return res.data.id;
+    return res.data;
 };
 
 export const updateCustomRequestStatus = async (id, status) => {
@@ -363,6 +370,15 @@ export const updateCustomRequestStatus = async (id, status) => {
     }
 };
 
+export const rejectCustomRequestInvitation = async (id) => {
+    const res = await request(`/api/custom/requests/${id}/reject-invitation`, {
+        method: 'PUT',
+    });
+    if (res.code !== 200) {
+        throw new Error(res.message || '拒绝定制需求失败');
+    }
+};
+
 export const getCustomOrders = async () => {
     const res = await request('/api/custom/orders');
     if (res.code !== 200) {
@@ -376,6 +392,26 @@ export const markCustomOrderDelivered = async (orderId, afterSaleDays = 7) => {
         method: 'PUT',
         body: JSON.stringify({ afterSaleDays }),
     });
+    return res.data;
+};
+
+export const requestCustomOrderRefund = async (orderId) => {
+    const res = await request(`/api/custom/orders/${orderId}/refund-request`, {
+        method: 'PUT',
+    });
+    if (res.code !== 200) {
+        throw new Error(res.message || '拒绝收货失败');
+    }
+    return res.data;
+};
+
+export const refundCustomOrder = async (orderId) => {
+    const res = await request(`/api/custom/orders/${orderId}/refund`, {
+        method: 'PUT',
+    });
+    if (res.code !== 200) {
+        throw new Error(res.message || '退款失败');
+    }
     return res.data;
 };
 
@@ -493,6 +529,36 @@ export const getPopularArtisans = async () => {
         ...artisan,
         avatar: resolveImageUrl(artisan?.avatar || ''),
     }));
+};
+
+export const getFollowedArtisanIds = async () => {
+    const res = await request('/api/users/artisans/follows');
+    return res.data || [];
+};
+
+export const getArtisanFollowStatus = async (artisanId) => {
+    const res = await request(`/api/users/artisans/${artisanId}/follow-status`);
+    return res.data;
+};
+
+export const followArtisan = async (artisanId) => {
+    const res = await request(`/api/users/artisans/${artisanId}/follow`, {
+        method: 'POST',
+    });
+    if (res.code !== 200) {
+        throw new Error(res.message || '关注匠人失败');
+    }
+    return res.data;
+};
+
+export const unfollowArtisan = async (artisanId) => {
+    const res = await request(`/api/users/artisans/${artisanId}/follow`, {
+        method: 'DELETE',
+    });
+    if (res.code !== 200) {
+        throw new Error(res.message || '取消关注失败');
+    }
+    return res.data;
 };
 
 export const getAdminStats = async () => {
@@ -1128,13 +1194,17 @@ export default {
     payOrder,
     shipOrder,
     confirmOrder,
+    requestOrderRefund,
     submitOrderReview,
     getCustomRequests,
     submitCustomRequest,
     submitVisitorRequest,
     updateCustomRequestStatus,
+    rejectCustomRequestInvitation,
     getCustomOrders,
     markCustomOrderDelivered,
+    requestCustomOrderRefund,
+    refundCustomOrder,
     updateCustomOrderStage,
     signCustomOrder,
     updateCustomOrderLogistics,
@@ -1148,6 +1218,10 @@ export default {
     addFavoriteProduct,
     removeFavoriteProduct,
     getPopularArtisans,
+    getFollowedArtisanIds,
+    getArtisanFollowStatus,
+    followArtisan,
+    unfollowArtisan,
     getAdminStats,
     getUsers,
     updateUserStatus,

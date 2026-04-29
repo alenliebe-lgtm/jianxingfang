@@ -205,7 +205,7 @@ const handleCheckout = async () => {
   isCheckingOut.value = true
   try {
     const orders = await createOrder(selectedAddressId.value)
-    emit('checkoutSuccess', Array.isArray(orders) ? orders.length : 0)
+    emit('checkoutSuccess', orders)
     await Promise.all([loadCart(), loadAddresses()])
   } catch (error) {
     showAlert(error.message || '结算失败，请重试')
@@ -337,7 +337,7 @@ const selectedAddress = computed(() => addresses.value.find((address) => String(
           :disabled="isCheckingOut || !selectedAddressId"
           class="mt-6 w-full rounded-xl bg-artisan-500 px-4 py-3 text-sm font-medium text-white hover:bg-artisan-600 disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {{ isCheckingOut ? '生成订单...' : (selectedAddressId ? '去结算' : '请选择地址') }}
+          {{ isCheckingOut ? '正在生成订单...' : (selectedAddressId ? '提交订单并支付' : '请选择地址') }}
         </button>
       </aside>
     </section>

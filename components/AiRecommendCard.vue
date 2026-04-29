@@ -32,9 +32,9 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="overflow-hidden rounded-[2rem] border border-orange-100 bg-[linear-gradient(135deg,#fffaf5_0%,#ffffff_48%,#f8fafc_100%)] shadow-sm">
-    <div class="grid gap-6 p-6 lg:grid-cols-[0.9fr_1.1fr]">
-      <div>
+  <section class="overflow-hidden rounded-[1.5rem] border border-orange-100 bg-[linear-gradient(135deg,#fffaf5_0%,#ffffff_48%,#f8fafc_100%)] shadow-sm">
+    <div class="grid items-start gap-5 p-5 lg:grid-cols-[0.9fr_1.1fr]">
+      <div class="self-start">
         <div class="text-xs uppercase tracking-[0.2em] text-artisan-500">Smart Recommendation</div>
         <h2 class="mt-2 font-serif text-3xl font-bold text-gray-900">更懂你的推荐</h2>
         <p class="mt-3 text-sm leading-6 text-gray-500">
@@ -66,7 +66,7 @@ onMounted(() => {
           </span>
         </div>
 
-        <div class="mt-5 rounded-2xl border border-gray-100 bg-white p-4 shadow-sm">
+        <div class="mt-4 rounded-2xl border border-gray-100 bg-white p-4 shadow-sm">
           <div class="text-sm font-medium text-gray-700">补充你的当前需求</div>
           <textarea
             v-model="requirement"
@@ -87,12 +87,12 @@ onMounted(() => {
         </div>
       </div>
 
-      <div>
+      <div class="self-start">
         <div v-if="loading" class="flex h-full min-h-[18rem] items-center justify-center rounded-[1.5rem] border border-dashed border-gray-200 bg-white/70 text-sm text-gray-400">
           正在整理你的兴趣画像与推荐结果...
         </div>
-        <div v-else class="space-y-4">
-          <div class="rounded-[1.5rem] border border-white/70 bg-white/90 p-5 shadow-sm">
+        <div v-else class="space-y-3">
+          <div class="rounded-[1.25rem] border border-white/70 bg-white/90 p-4 shadow-sm">
             <div class="flex items-start justify-between gap-4">
               <div>
                 <div class="text-xs uppercase tracking-[0.18em] text-artisan-500">Recommendation Summary</div>
@@ -108,7 +108,7 @@ onMounted(() => {
             {{ error }}
           </div>
 
-          <div class="rounded-[1.5rem] border border-gray-100 bg-white p-5 shadow-sm">
+          <div class="rounded-[1.25rem] border border-gray-100 bg-white p-4 shadow-sm">
             <div class="flex items-center justify-between gap-3">
               <div>
                 <div class="text-xs uppercase tracking-[0.18em] text-artisan-500">Top Products</div>
@@ -117,7 +117,7 @@ onMounted(() => {
               <div class="text-xs text-gray-400">优先展示更像你会下单的作品</div>
             </div>
 
-            <div v-if="!result?.productRecommendations?.length" class="mt-4 rounded-xl border border-dashed border-gray-200 bg-gray-50 px-4 py-10 text-center text-sm text-gray-400">
+            <div v-if="!result?.productRecommendations?.length" class="mt-3 rounded-xl border border-dashed border-gray-200 bg-gray-50 px-4 py-7 text-center text-sm text-gray-400">
               先浏览或收藏一些作品，推荐会越来越贴近你的偏好。
             </div>
             <div v-else class="mt-4 grid gap-3 md:grid-cols-2">
@@ -150,7 +150,7 @@ onMounted(() => {
             </div>
           </div>
 
-          <div class="rounded-[1.5rem] border border-gray-100 bg-white p-5 shadow-sm">
+          <div class="rounded-[1.25rem] border border-gray-100 bg-white p-4 shadow-sm">
             <div class="flex items-center justify-between gap-3">
               <div>
                 <div class="text-xs uppercase tracking-[0.18em] text-artisan-500">Top Artisans</div>
@@ -159,7 +159,7 @@ onMounted(() => {
               <div class="text-xs text-gray-400">适合进一步沟通与定制</div>
             </div>
 
-            <div v-if="!result?.recommendations?.length" class="mt-4 rounded-xl border border-dashed border-gray-200 bg-gray-50 px-4 py-10 text-center text-sm text-gray-400">
+            <div v-if="!result?.recommendations?.length" class="mt-3 rounded-xl border border-dashed border-gray-200 bg-gray-50 px-4 py-7 text-center text-sm text-gray-400">
               暂时还没有明显偏好的匠人画像。
             </div>
             <div v-else class="mt-4 space-y-3">

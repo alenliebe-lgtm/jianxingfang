@@ -615,7 +615,7 @@ public class AiRecommendService {
     private void ensureConsumer(Long userId) {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new RuntimeException("用户不存在"));
-        if (!user.isConsumer()) {
+        if (!user.isConsumer() && !user.isArtisan()) {
             throw new RuntimeException("当前账号暂不支持个性化推荐");
         }
     }

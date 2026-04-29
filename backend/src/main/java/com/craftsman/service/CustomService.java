@@ -17,6 +17,7 @@ import java.time.ZoneId;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 @Service
 @RequiredArgsConstructor
@@ -73,9 +74,10 @@ public class CustomService {
                             .min(Comparator.comparingLong(id -> requirementRepository.countByAssignedArtisanId(id)))
                             .orElse(candidateIds.get(0));
 
-                    // 设置为邀请状态，而不是直接分配
-                    requirement.setStatus(CustomRequirement.STATUS_ARTISAN_INVITED);
-                    requirement.setInvitedArtisanId(matchedArtisanId);
+                    // Auto assignment keeps the new request visible in the artisan workbench immediately.
+                    requirement.setAssignedArtisanId(matchedArtisanId);
+                    requirement.setStatus(CustomRequirement.STATUS_COMMUNICATING);
+                    requirement.setInvitedArtisanId(null);
                 }
             } catch (Exception ignored) {
             }
@@ -93,15 +95,24 @@ public class CustomService {
                     "[系统] 您的请求已发送给选定的匠人，现在可以开始聊天了。");
         } else if (matchedArtisanId != null) {
             // 系统匹配的情况，发送邀请通知
-            chatService.sendRequirementInvitation(
+            chatService.sendTextMessage(
                     savedReq.getId(),
                     matchedArtisanId,
                     userId,
-                    savedReq.getTitle(),
-                    savedReq.getDescription());
+                    "[系统] 平台已根据需求内容智能推荐并分配给这位匠人，可以开始沟通细节。");
         }
 
         return savedReq;
+    }
+
+    public SubmissionResultDTO buildSubmissionResult(CustomRequirement requirement) {
+        return SubmissionResultDTO.builder()
+                .id(requirement.getId().toString())
+                .request(toDTO(requirement))
+                .assignedArtisan(resolveAssignedArtisan(requirement)
+                        .map(this::toAssignedArtisanDTO)
+                        .orElse(null))
+                .build();
     }
 
     private String generateTitle(String description) {
@@ -126,7 +137,7 @@ public class CustomService {
         List<CustomRequirement> requirements;
 
         if ("artisan".equals(role)) {
-            requirements = requirementRepository.findByAssignedArtisanIdOrderByCreatedAtDesc(userId);
+            requirements = requirementRepository.findByUserIdOrAssignedArtisanIdOrderByCreatedAtDesc(userId, userId);
         } else {
             requirements = requirementRepository.findByUserIdOrderByCreatedAtDesc(userId);
         }
@@ -241,14 +252,14 @@ public class CustomService {
 
     @Transactional
     public void acceptProposal(Long proposalId, Long operatorId, String role) {
-        requireRole(role, "consumer", "admin");
+        requireRole(role, "consumer", "artisan", "admin");
 
         DesignProposal proposal = proposalRepository.findById(proposalId)
                 .orElseThrow(() -> new RuntimeException("Proposal not found"));
         CustomRequirement req = requirementRepository.findById(proposal.getRequirementId())
                 .orElseThrow(() -> new RuntimeException("Requirement not found"));
 
-        if ("consumer".equals(role) && !req.getUserId().equals(operatorId)) {
+        if (!"admin".equals(role) && !req.getUserId().equals(operatorId)) {
             throw new RuntimeException("无权访问该需求");
         }
 
@@ -274,14 +285,14 @@ public class CustomService {
 
     @Transactional
     public void rejectProposal(Long proposalId, Long operatorId, String role) {
-        requireRole(role, "consumer", "admin");
+        requireRole(role, "consumer", "artisan", "admin");
 
         DesignProposal proposal = proposalRepository.findById(proposalId)
                 .orElseThrow(() -> new RuntimeException("Proposal not found"));
         CustomRequirement req = requirementRepository.findById(proposal.getRequirementId())
                 .orElseThrow(() -> new RuntimeException("Requirement not found"));
 
-        if ("consumer".equals(role) && !req.getUserId().equals(operatorId)) {
+        if (!"admin".equals(role) && !req.getUserId().equals(operatorId)) {
             throw new RuntimeException("无权访问该需求");
         }
 
@@ -319,6 +330,10 @@ public class CustomService {
             }
         }
 
+        AssignedArtisanDTO assignedArtisan = resolveAssignedArtisan(req)
+                .map(this::toAssignedArtisanDTO)
+                .orElse(null);
+
         return CustomRequestDTO.builder()
                 .id(req.getId().toString())
                 .title(req.getTitle())
@@ -328,9 +343,32 @@ public class CustomService {
                 .deadline(req.getExpectedDeadline() != null ? req.getExpectedDeadline().toString() : "")
                 .status(mapStatus(req.getStatus()))
                 .visitorInfo(visitorInfo)
+                .assignedArtisanId(assignedArtisan != null ? assignedArtisan.getId() : null)
+                .assignedArtisanName(assignedArtisan != null ? assignedArtisan.getName() : null)
+                .assignedArtisanAvatar(assignedArtisan != null ? assignedArtisan.getAvatar() : null)
                 .createdAt(req.getCreatedAt() != null
                         ? req.getCreatedAt().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
                         : System.currentTimeMillis())
+                .build();
+    }
+
+    private Optional<User> resolveAssignedArtisan(CustomRequirement requirement) {
+        Long artisanId = requirement.getAssignedArtisanId() != null
+                ? requirement.getAssignedArtisanId()
+                : requirement.getInvitedArtisanId();
+        if (artisanId == null) {
+            return Optional.empty();
+        }
+        return userRepository.findById(artisanId).filter(User::isArtisan);
+    }
+
+    private AssignedArtisanDTO toAssignedArtisanDTO(User artisan) {
+        return AssignedArtisanDTO.builder()
+                .id(artisan.getId().toString())
+                .name(artisan.getNickname() != null && !artisan.getNickname().isBlank()
+                        ? artisan.getNickname()
+                        : artisan.getUsername())
+                .avatar(artisan.getAvatar())
                 .build();
     }
 
@@ -389,6 +427,53 @@ public class CustomService {
     public void rejectRequirementInvitation(Long requirementId, Long artisanId) {
         CustomRequirement requirement = requirementRepository.findById(requirementId)
                 .orElseThrow(() -> new RuntimeException("Requirement not found"));
+
+        if (artisanId.equals(requirement.getAssignedArtisanId())) {
+            requirement.setAssignedArtisanId(null);
+            requirement.setInvitedArtisanId(null);
+
+            try {
+                ArtisanMatchService.MatchResult result = artisanMatchService.matchArtisans(requirement.getDescription());
+                if (result.getMatches() != null && !result.getMatches().isEmpty()) {
+                    List<Long> candidateIds = result.getMatches().stream()
+                            .map(ArtisanMatchService.ArtisanMatchDTO::getArtisanId)
+                            .filter(id -> !id.equals(artisanId))
+                            .toList();
+
+                    if (!candidateIds.isEmpty()) {
+                        Long nextArtisanId = candidateIds.stream()
+                                .min(Comparator.comparingLong(id -> requirementRepository.countByAssignedArtisanId(id)))
+                                .orElse(candidateIds.get(0));
+
+                        requirement.setAssignedArtisanId(nextArtisanId);
+                        requirement.setStatus(CustomRequirement.STATUS_COMMUNICATING);
+                        requirementRepository.save(requirement);
+
+                        chatService.sendTextMessage(
+                                requirementId,
+                                nextArtisanId,
+                                requirement.getUserId(),
+                                "[系统] 平台已重新推荐并分配该定制需求，可以开始沟通细节。");
+                        chatService.sendTextMessage(
+                                requirementId,
+                                artisanId,
+                                requirement.getUserId(),
+                                "[系统] 该匠人已拒绝承接，平台已为需求重新分配其他匠人。");
+                        return;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+
+            requirement.setStatus(CustomRequirement.STATUS_INIT);
+            requirementRepository.save(requirement);
+            chatService.sendTextMessage(
+                    requirementId,
+                    artisanId,
+                    requirement.getUserId(),
+                    "[系统] 当前匠人暂时无法承接该需求，平台暂未找到新的可分配匠人，请稍后再试。");
+            return;
+        }
 
         // 验证当前匠人是否是被邀请的匠人
         if (requirement.getInvitedArtisanId() == null || !requirement.getInvitedArtisanId().equals(artisanId)) {
@@ -479,7 +564,30 @@ public class CustomService {
         private String deadline;
         private String status;
         private VisitorInfo visitorInfo;
+        private String assignedArtisanId;
+        private String assignedArtisanName;
+        private String assignedArtisanAvatar;
         private Long createdAt;
+    }
+
+    @lombok.Data
+    @lombok.Builder
+    @lombok.NoArgsConstructor
+    @lombok.AllArgsConstructor
+    public static class SubmissionResultDTO {
+        private String id;
+        private CustomRequestDTO request;
+        private AssignedArtisanDTO assignedArtisan;
+    }
+
+    @lombok.Data
+    @lombok.Builder
+    @lombok.NoArgsConstructor
+    @lombok.AllArgsConstructor
+    public static class AssignedArtisanDTO {
+        private String id;
+        private String name;
+        private String avatar;
     }
 
     @lombok.Data

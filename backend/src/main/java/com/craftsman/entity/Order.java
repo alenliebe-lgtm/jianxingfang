@@ -37,6 +37,9 @@ public class Order {
     @Column(name = "total_amount", nullable = false, precision = 10, scale = 2)
     private BigDecimal totalAmount;
 
+    @Column(name = "pay_amount", nullable = false, precision = 10, scale = 2)
+    private BigDecimal payAmount;
+
     @Builder.Default
     @Column(nullable = false, length = 32)
     private String status = "PENDING_PAYMENT";
@@ -97,6 +100,7 @@ public class Order {
     public static final String STATUS_PENDING_PAYMENT = "PENDING_PAYMENT";
     public static final String STATUS_PAID = "PAID";
     public static final String STATUS_SHIPPED = "SHIPPED";
+    public static final String STATUS_REFUND_REQUESTED = "REFUND_REQUESTED";
     public static final String STATUS_COMPLETED = "COMPLETED";
     public static final String STATUS_REFUNDED = "REFUNDED";
 }

@@ -81,9 +81,6 @@ public class SecurityConfig {
                         // 聊天消息(消费者和匠人)
                         .requestMatchers("/api/chat/**").hasAnyRole("CONSUMER", "ARTISAN")
 
-                        // ========== AI 推荐接口 ==========
-                        .requestMatchers("/api/ai/**").hasAnyRole("CONSUMER", "ARTISAN")
-
                         // ========== 管理员专属接口 ==========
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
 

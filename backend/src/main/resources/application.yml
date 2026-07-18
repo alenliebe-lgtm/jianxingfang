@@ -27,7 +27,7 @@ spring:
     serialization:
       write-dates-as-timestamps: false
 
-  jwt:
+jwt:
   secret: ${JWT_SECRET:}
   expiration: ${JWT_EXPIRATION:86400000}
   token-prefix: Bearer

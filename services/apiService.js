@@ -3,7 +3,7 @@
  * 瀵规帴鍚庣 Spring Boot RESTful API
  */
 
-const API_BASE_URL = 'http://localhost:8080';
+const API_BASE_URL = '';
 const AUTH_TOKEN_KEY = 'auth_token';
 
 // 鑾峰彇瀛樺偍鐨凾oken
@@ -50,7 +50,10 @@ const request = async (endpoint, options = {}) => {
 
     if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.message || `璇锋眰澶辫触: ${response.status}`);
+        if (response.status >= 500 && !errorData.message) {
+            throw new Error('后端服务不可用，请先执行 npm run db:up 和 npm run backend:dev');
+        }
+        throw new Error(errorData.message || `请求失败: ${response.status}`);
     }
 
     const result = await response.json();
@@ -647,22 +650,6 @@ export const rejectProposal = async (proposalId) => {
     }
 };
 
-// ========== AI 鎺ㄨ崘妯″潡 ==========
-
-/**
- * AI 鏅鸿兘鎺ㄨ崘鍖犱汉
- */
-export const getAiRecommendation = async (requirement) => {
-    const res = await request('/api/ai/recommend', {
-        method: 'POST',
-        body: JSON.stringify({ requirement }),
-    });
-    if (res.code === 200 && res.data) {
-        return res.data;
-    }
-    throw new Error(res.message || 'AI 鎺ㄨ崘澶辫触');
-};
-
 /**
  * 鏈湴瀵诲尃鍖归厤
  */
@@ -742,6 +729,5 @@ export default {
     getProposals,
     acceptProposal,
     rejectProposal,
-    getAiRecommendation,
     markChatAsRead,
 };

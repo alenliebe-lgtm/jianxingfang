@@ -1,6 +1,7 @@
 package com.craftsman.exception;
 
 import com.craftsman.dto.ApiResponse;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.BadCredentialsException;
@@ -17,6 +18,7 @@ import java.util.Map;
 /**
  * 全局异常处理器
  */
+@Slf4j
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
@@ -32,7 +34,8 @@ public class GlobalExceptionHandler {
             String message = error.getDefaultMessage();
             errors.put(fieldName, message);
         });
-        return ApiResponse.error(400, "参数校验失败");
+        String firstError = errors.values().stream().findFirst().orElse("参数校验失败");
+        return ApiResponse.error(400, firstError, errors);
     }
 
     /**
@@ -41,7 +44,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler({ AuthenticationException.class, BadCredentialsException.class })
     @ResponseStatus(HttpStatus.UNAUTHORIZED)
     public ApiResponse<Void> handleAuthenticationException(Exception e) {
-        return ApiResponse.unauthorized("认证失败: " + e.getMessage());
+        return ApiResponse.unauthorized("认证失败");
     }
 
     /**
@@ -68,6 +71,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(Exception.class)
     @ResponseStatus(HttpStatus.INTERNAL_SERVER_ERROR)
     public ApiResponse<Void> handleException(Exception e) {
-        return ApiResponse.error(500, "服务器内部错误: " + e.getMessage());
+        log.error("未处理的服务器异常", e);
+        return ApiResponse.error(500, "服务器内部错误，请稍后重试");
     }
 }

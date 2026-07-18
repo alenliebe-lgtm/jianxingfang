@@ -3,11 +3,6 @@ package com.craftsman;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 
-/**
- * 匠心坊后端系统启动类
- * 
- * @author Craftsman Team
- */
 @SpringBootApplication
 public class CraftsmanApplication {
 

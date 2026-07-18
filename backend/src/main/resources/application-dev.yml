@@ -1,0 +1,20 @@
+# 本地开发配置（勿用于生产）
+spring:
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: true
+    properties:
+      hibernate:
+        format_sql: true
+
+  datasource:
+    password: ${DB_PASSWORD:1357810}
+
+jwt:
+  secret: ${JWT_SECRET:craftsman-dev-jwt-secret-key-must-be-at-least-256-bits-long-for-hs256-do-not-use-in-prod}
+
+logging:
+  level:
+    com.craftsman: DEBUG
+    org.springframework.security: DEBUG

@@ -1,0 +1,22 @@
+/* 匠心坊 全局样式 */
+/* Vite / Tailwind CDN 项目 — 补充动画与工具类 */
+
+/* 淡入动画 */
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes fade-in-up {
+  from { opacity: 0; transform: translateY(20px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes fade-in-down {
+  from { opacity: 0; transform: translateY(-10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.animate-fade-in { animation: fade-in 0.3s ease-out; }
+.animate-fade-in-up { animation: fade-in-up 0.4s ease-out; }
+.animate-fade-in-down { animation: fade-in-down 0.3s ease-out; }
+
+/* 文字阴影 */
+.text-shadow { text-shadow: 0 1px 3px rgba(0,0,0,0.3); }

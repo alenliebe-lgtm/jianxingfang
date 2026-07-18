@@ -96,7 +96,11 @@ const handleRegister = async (e) => {
 
   const newErrors = {}
   if (!registerData.username.trim()) newErrors.username = '请输入用户名'
-  if (!registerData.mobile.trim()) newErrors.mobile = '请输入手机号'
+  if (!registerData.mobile.trim()) {
+    newErrors.mobile = '请输入手机号'
+  } else if (!/^1[3-9]\d{9}$/.test(registerData.mobile.trim())) {
+    newErrors.mobile = '手机号格式不正确'
+  }
   if (!registerData.password.trim()) newErrors.password = '请输入密码'
 
   if (selectedRole.value === 'artisan') {

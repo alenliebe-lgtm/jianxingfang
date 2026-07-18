@@ -3,6 +3,10 @@ logs
 *.log
 npm-debug.log*
 yarn-debug.log*
+
+# 备份产物
+backups/
+*.sql.gz
 yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
@@ -20,6 +24,9 @@ backend/build_debug.txt
 *.war
 *.msi
 debug.txt
+.env
+.env.*
+!.env.example
 
 # Editor directories and files
 .vscode/*

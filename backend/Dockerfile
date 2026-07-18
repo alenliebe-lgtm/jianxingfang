@@ -1,0 +1,15 @@
+# 多阶段构建：构建层用 Maven 打包，运行层只跑 jar
+FROM maven:3.9-eclipse-temurin-17 AS builder
+WORKDIR /build
+COPY pom.xml .
+RUN mvn -B -q dependency:go-offline
+COPY src ./src
+RUN mvn -B -q clean package -Pprod -DskipTests
+
+FROM eclipse-temurin:17-jre-jammy
+WORKDIR /app
+RUN groupadd -r craftsman && useradd -r -g craftsman -s /usr/sbin/nologin craftsman
+COPY --from=builder /build/target/craftsman-backend-*.jar /app/app.jar
+USER craftsman
+EXPOSE 8080
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-jar", "/app/app.jar"]

@@ -24,13 +24,20 @@ CREATE TABLE `sys_user` (
   `avatar` varchar(255) DEFAULT NULL COMMENT '头像URL',
   `role` tinyint NOT NULL DEFAULT '1' COMMENT '角色: 0-管理员, 1-消费者, 2-手工艺人',
   `status` tinyint NOT NULL DEFAULT '1' COMMENT '状态: 0-禁用, 1-启用',
+  `verify_status` tinyint NOT NULL DEFAULT '1' COMMENT '审核状态: 0-待审核, 1-已通过, 2-已拒绝(匠人专属)',
+  `skills` varchar(255) DEFAULT NULL COMMENT '擅长领域(匠人专属)',
+  `portfolio` varchar(500) DEFAULT NULL COMMENT '作品集链接(匠人专属)',
+  `bio` varchar(1000) DEFAULT NULL COMMENT '个人简介(匠人专属)',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   `is_deleted` tinyint DEFAULT '0' COMMENT '逻辑删除: 0-未删除, 1-已删除',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_username` (`username`),
-  UNIQUE KEY `uk_mobile` (`mobile`)
+  UNIQUE KEY `uk_mobile` (`mobile`),
+  KEY `idx_role` (`role`),
+  KEY `idx_verify_status` (`verify_status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='系统用户表';
+-- 注: artisan_profile 表为匠人扩展信息预留(JPA 实体 User 将 verify_status/skills/portfolio/bio 内联于 sys_user)
 
 -- 匠人档案表 (Artisan Profile - Extension of sys_user)
 DROP TABLE IF EXISTS `artisan_profile`;
@@ -121,31 +128,35 @@ CREATE TABLE `custom_requirement` (
   `budget_max` decimal(10,2) DEFAULT NULL COMMENT '预算上限',
   `expected_deadline` date DEFAULT NULL COMMENT '期望交付日期',
   `ref_images` json DEFAULT NULL COMMENT '参考图 JSON ["url1", "url2"]',
-  `status` varchar(32) NOT NULL DEFAULT 'INIT' COMMENT '状态: INIT, COMMUNICATING, LOCKED, COMPLETED, CANCELLED',
+  `status` varchar(32) NOT NULL DEFAULT 'INIT' COMMENT '状态: INIT, COMMUNICATING, LOCKED, PRODUCING, SHIPPED, COMPLETED, CANCELLED',
+  `visitor_info` varchar(255) DEFAULT NULL COMMENT '访客信息(匿名咨询时)',
+  `assigned_artisan_id` bigint DEFAULT NULL COMMENT '指派的匠人ID',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
   `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   KEY `idx_user_id` (`user_id`),
-  KEY `idx_status` (`status`)
+  KEY `idx_status` (`status`),
+  KEY `idx_assigned_artisan_id` (`assigned_artisan_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='定制需求表';
 
--- 定制设计方案表 (Custom Design/Proposal)
-DROP TABLE IF EXISTS `custom_design`;
-CREATE TABLE `custom_design` (
+-- 设计方案表 (Design Proposal - 匠人针对定制需求提交的方案)
+DROP TABLE IF EXISTS `design_proposal`;
+CREATE TABLE `design_proposal` (
   `id` bigint NOT NULL AUTO_INCREMENT,
-  `requirement_id` bigint NOT NULL COMMENT '关联的需求ID',
-  `artisan_id` bigint NOT NULL COMMENT '提供方案的匠人ID',
+  `requirement_id` bigint NOT NULL COMMENT '关联的定制需求ID',
+  `artisan_id` bigint NOT NULL COMMENT '匠人ID',
   `title` varchar(128) NOT NULL COMMENT '方案标题',
-  `description` text COMMENT '方案详细说明(包含工艺、材质)',
-  `design_images` json DEFAULT NULL COMMENT '设计图/草图 JSON',
-  `quote_price` decimal(10,2) NOT NULL COMMENT '最终报价',
-  `construction_days` int NOT NULL COMMENT '制作工期(天)',
-  `version` int DEFAULT '1' COMMENT '版本号(用于修改记录)',
-  `status` varchar(32) NOT NULL DEFAULT 'PENDING' COMMENT '状态: DRAFT(草稿), PENDING(待确认), ACCEPTED(已采纳), REJECTED(已拒绝)',
+  `description` text COMMENT '方案描述(工艺、材质等)',
+  `price` decimal(10,2) NOT NULL COMMENT '报价',
+  `estimated_days` int DEFAULT NULL COMMENT '预估工期(天)',
+  `design_images` json DEFAULT NULL COMMENT '设计稿图片 JSON ["url1","url2"]',
+  `status` varchar(16) NOT NULL DEFAULT 'pending' COMMENT '状态: pending-待确认, accepted-已接受, rejected-已拒绝',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
-  KEY `idx_req_artisan` (`requirement_id`, `artisan_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='定制设计方案表';
+  KEY `idx_requirement_id` (`requirement_id`),
+  KEY `idx_artisan_id` (`artisan_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='设计方案表';
 
 -- 定制订单流转日志 (State Machine Log)
 DROP TABLE IF EXISTS `custom_order_flow`;
@@ -164,28 +175,28 @@ CREATE TABLE `custom_order_flow` (
 
 
 
--- ????????? (Custom Order)
+-- 定制订单表 (Custom Order)
 DROP TABLE IF EXISTS `custom_order`;
 CREATE TABLE `custom_order` (
-  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '???ID',
-  `requirement_id` bigint NOT NULL COMMENT '????D',
-  `proposal_id` bigint DEFAULT NULL COMMENT '???ID',
-  `buyer_id` bigint NOT NULL COMMENT '???ID',
-  `artisan_id` bigint NOT NULL COMMENT '???ID',
-  `stage` varchar(32) NOT NULL DEFAULT 'COMMUNICATING' COMMENT '??????: COMMUNICATING/PRODUCING/SHIPPED/COMPLETED',
-  `sub_status` varchar(64) DEFAULT NULL COMMENT '?????(?? ?????/??)',
-  `confirmation_doc_url` varchar(512) DEFAULT NULL COMMENT '??????????? / ????',
-  `confirmation_notes` text COMMENT '??????/???',
-  `confirm_buyer_signed` tinyint NOT NULL DEFAULT '0' COMMENT '??????',
-  `confirm_artisan_signed` tinyint NOT NULL DEFAULT '0' COMMENT '??????',
-  `confirmed_at` datetime DEFAULT NULL COMMENT '??????',
-  `qc_required` tinyint NOT NULL DEFAULT '0' COMMENT '?????QC',
-  `qc_passed` tinyint NOT NULL DEFAULT '0' COMMENT 'QC??????',
-  `producing_started_at` datetime DEFAULT NULL COMMENT '??????????',
-  `shipped_at` datetime DEFAULT NULL COMMENT '??????',
-  `delivered_at` datetime DEFAULT NULL COMMENT '??????',
-  `completed_at` datetime DEFAULT NULL COMMENT '??????',
-  `after_sale_until` datetime DEFAULT NULL COMMENT '???????????',
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+  `requirement_id` bigint NOT NULL COMMENT '关联需求ID',
+  `proposal_id` bigint DEFAULT NULL COMMENT '关联方案ID',
+  `buyer_id` bigint NOT NULL COMMENT '买家ID',
+  `artisan_id` bigint NOT NULL COMMENT '匠人ID',
+  `stage` varchar(32) NOT NULL DEFAULT 'COMMUNICATING' COMMENT '订单阶段: COMMUNICATING/PRODUCING/SHIPPED/COMPLETED',
+  `sub_status` varchar(64) DEFAULT NULL COMMENT '子状态(如 待确认图纸/制作中)',
+  `confirmation_doc_url` varchar(512) DEFAULT NULL COMMENT '确认文档URL / 最终图纸',
+  `confirmation_notes` text COMMENT '确认备注/说明',
+  `confirm_buyer_signed` tinyint NOT NULL DEFAULT '0' COMMENT '买家是否已签',
+  `confirm_artisan_signed` tinyint NOT NULL DEFAULT '0' COMMENT '匠人是否已签',
+  `confirmed_at` datetime DEFAULT NULL COMMENT '确认时间',
+  `qc_required` tinyint NOT NULL DEFAULT '0' COMMENT '是否需要QC',
+  `qc_passed` tinyint NOT NULL DEFAULT '0' COMMENT 'QC是否通过',
+  `producing_started_at` datetime DEFAULT NULL COMMENT '制作开始时间',
+  `shipped_at` datetime DEFAULT NULL COMMENT '发货时间',
+  `delivered_at` datetime DEFAULT NULL COMMENT '交付时间',
+  `completed_at` datetime DEFAULT NULL COMMENT '完成时间',
+  `after_sale_until` datetime DEFAULT NULL COMMENT '售后截止时间',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
   `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
@@ -193,69 +204,140 @@ CREATE TABLE `custom_order` (
   KEY `idx_artisan_id` (`artisan_id`),
   KEY `idx_buyer_id` (`buyer_id`),
   KEY `idx_stage` (`stage`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='?????????';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='定制订单表';
 
--- ???????? (Communication Log)
+-- 定制沟通日志表 (Communication Log)
 DROP TABLE IF EXISTS `custom_communication_log`;
 CREATE TABLE `custom_communication_log` (
   `id` bigint NOT NULL AUTO_INCREMENT,
-  `order_id` bigint NOT NULL COMMENT '??????ID',
-  `requirement_id` bigint DEFAULT NULL COMMENT '????D',
-  `sender_id` bigint NOT NULL COMMENT '?????????D',
+  `order_id` bigint NOT NULL COMMENT '关联订单ID',
+  `requirement_id` bigint DEFAULT NULL COMMENT '需求ID',
+  `sender_id` bigint NOT NULL COMMENT '发送者用户ID',
   `sender_role` varchar(16) DEFAULT NULL COMMENT 'sender role: buyer/artisan/admin/system',
   `type` varchar(16) NOT NULL DEFAULT 'text' COMMENT 'text/image/voice/system/confirm',
-  `content` text COMMENT '??????',
-  `attachment_urls` json DEFAULT NULL COMMENT '???URL JSON',
-  `confirmation_points` json DEFAULT NULL COMMENT '?????? JSON',
+  `content` text COMMENT '消息内容',
+  `attachment_urls` json DEFAULT NULL COMMENT '附件URL JSON',
+  `confirmation_points` json DEFAULT NULL COMMENT '确认要点 JSON',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   KEY `idx_order_id` (`order_id`),
   KEY `idx_req_id` (`requirement_id`),
   KEY `idx_sender_id` (`sender_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='???????????';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='定制沟通日志表';
 
--- ???/?????? (Production Log)
+-- 生产日志表 (Production Log)
 DROP TABLE IF EXISTS `custom_production_log`;
 CREATE TABLE `custom_production_log` (
   `id` bigint NOT NULL AUTO_INCREMENT,
-  `order_id` bigint NOT NULL COMMENT '??????ID',
-  `artisan_id` bigint NOT NULL COMMENT '???ID',
-  `node` varchar(64) NOT NULL COMMENT '??????',
-  `detail` text COMMENT '??????/??',
-  `hours_spent` decimal(6,2) DEFAULT '0.00' COMMENT '???(???)',
-  `material_batch` varchar(64) DEFAULT NULL COMMENT '??????',
-  `media_urls` json DEFAULT NULL COMMENT '???/??? JSON',
-  `qc_flag` tinyint NOT NULL DEFAULT '0' COMMENT '???QC???',
+  `order_id` bigint NOT NULL COMMENT '关联订单ID',
+  `artisan_id` bigint NOT NULL COMMENT '匠人ID',
+  `node` varchar(64) NOT NULL COMMENT '生产节点名称',
+  `detail` text COMMENT '节点详情/备注',
+  `hours_spent` decimal(6,2) DEFAULT '0.00' COMMENT '工时(小时数)',
+  `material_batch` varchar(64) DEFAULT NULL COMMENT '物料批次号',
+  `media_urls` json DEFAULT NULL COMMENT '图片/视频 JSON',
+  `qc_flag` tinyint NOT NULL DEFAULT '0' COMMENT '是否为QC检查点',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   KEY `idx_order_id` (`order_id`),
   KEY `idx_artisan_id` (`artisan_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='??????????';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='生产日志表';
 
--- ??? (Logistics)
+-- 物流表 (Logistics)
 DROP TABLE IF EXISTS `custom_logistics`;
 CREATE TABLE `custom_logistics` (
   `id` bigint NOT NULL AUTO_INCREMENT,
-  `order_id` bigint NOT NULL COMMENT '??????ID',
-  `company` varchar(64) DEFAULT NULL COMMENT 'Logistics company',
-  `tracking_no` varchar(64) DEFAULT NULL COMMENT '?????',
-  `latest_status` varchar(128) DEFAULT NULL COMMENT '???????',
-  `latest_time` datetime DEFAULT NULL COMMENT '??????????',
-  `raw_trace` json DEFAULT NULL COMMENT '?????? JSON',
+  `order_id` bigint NOT NULL COMMENT '关联订单ID',
+  `company` varchar(64) DEFAULT NULL COMMENT '物流公司',
+  `tracking_no` varchar(64) DEFAULT NULL COMMENT '物流单号',
+  `latest_status` varchar(128) DEFAULT NULL COMMENT '最新物流状态',
+  `latest_time` datetime DEFAULT NULL COMMENT '最新状态更新时间',
+  `raw_trace` json DEFAULT NULL COMMENT '原始轨迹 JSON',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
   `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   KEY `idx_order_id` (`order_id`),
   KEY `idx_tracking_no` (`tracking_no`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='??????';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='物流表';
 
-ALTER TABLE `order_info`
-  ADD COLUMN IF NOT EXISTS `shipped_at` datetime DEFAULT NULL COMMENT '订单发货时间',
-  ADD COLUMN IF NOT EXISTS `completed_at` datetime DEFAULT NULL COMMENT '订单完成时间',
-  ADD COLUMN IF NOT EXISTS `refunded_at` datetime DEFAULT NULL COMMENT '订单退款时间',
-  ADD COLUMN IF NOT EXISTS `review_rating` int DEFAULT NULL COMMENT '订单评分',
-  ADD COLUMN IF NOT EXISTS `review_content` varchar(1000) DEFAULT NULL COMMENT '订单评价内容',
-  ADD COLUMN IF NOT EXISTS `reviewed_at` datetime DEFAULT NULL COMMENT '订单评价时间';
+-- 聊天消息表 (Chat Message - 用于定制需求在线沟通)
+DROP TABLE IF EXISTS `chat_message`;
+CREATE TABLE `chat_message` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `requirement_id` bigint NOT NULL COMMENT '关联的定制需求ID',
+  `sender_id` bigint NOT NULL COMMENT '发送者用户ID',
+  `artisan_id` bigint DEFAULT NULL COMMENT '相关的匠人ID(对话独立隔离维度)',
+  `type` varchar(16) NOT NULL DEFAULT 'text' COMMENT '消息类型: text-文本, image-图片, proposal-方案通知',
+  `content` text COMMENT '消息内容(文本消息)',
+  `image_url` varchar(512) DEFAULT NULL COMMENT '图片URL(图片消息)',
+  `is_read` tinyint NOT NULL DEFAULT '0' COMMENT '消息是否已被阅读',
+  `proposal_id` bigint DEFAULT NULL COMMENT '关联的方案ID(方案通知消息)',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_requirement_id` (`requirement_id`),
+  KEY `idx_sender_id` (`sender_id`),
+  KEY `idx_artisan_id` (`artisan_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='聊天消息表';
+
+
+-- =================================================================
+-- 3.1 电商交易模块 (E-Commerce Transaction Module)
+-- =================================================================
+
+-- 购物车表 (Cart Item)
+DROP TABLE IF EXISTS `cart_item`;
+CREATE TABLE `cart_item` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `user_id` bigint NOT NULL COMMENT '用户ID',
+  `product_id` bigint NOT NULL COMMENT '商品ID',
+  `sku_id` bigint DEFAULT NULL COMMENT '商品规格ID',
+  `quantity` int NOT NULL DEFAULT '1' COMMENT '数量',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_user_id` (`user_id`),
+  KEY `idx_product_id` (`product_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='购物车表';
+
+-- 订单主表 (Order Info)
+DROP TABLE IF EXISTS `order_info`;
+CREATE TABLE `order_info` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+  `order_no` varchar(64) NOT NULL COMMENT '订单编号',
+  `user_id` bigint NOT NULL COMMENT '下单用户ID',
+  `total_amount` decimal(10,2) NOT NULL COMMENT '订单总金额',
+  `status` varchar(32) NOT NULL DEFAULT 'PENDING_PAYMENT' COMMENT '订单状态: PENDING_PAYMENT/PAID/SHIPPED/COMPLETED/REFUNDED',
+  `logistics_company` varchar(64) DEFAULT NULL COMMENT '物流公司',
+  `tracking_no` varchar(64) DEFAULT NULL COMMENT '物流单号',
+  `payment_method` varchar(32) DEFAULT NULL COMMENT '支付方式',
+  `payment_time` datetime DEFAULT NULL COMMENT '支付时间',
+  `shipped_at` datetime DEFAULT NULL COMMENT '订单发货时间',
+  `completed_at` datetime DEFAULT NULL COMMENT '订单完成时间',
+  `refunded_at` datetime DEFAULT NULL COMMENT '订单退款时间',
+  `review_rating` int DEFAULT NULL COMMENT '订单评分',
+  `review_content` varchar(1000) DEFAULT NULL COMMENT '订单评价内容',
+  `reviewed_at` datetime DEFAULT NULL COMMENT '订单评价时间',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_order_no` (`order_no`),
+  KEY `idx_user_id` (`user_id`),
+  KEY `idx_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='订单主表';
+
+-- 订单商品明细表 (Order Item)
+DROP TABLE IF EXISTS `order_item`;
+CREATE TABLE `order_item` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `order_id` bigint NOT NULL COMMENT '订单ID',
+  `product_id` bigint NOT NULL COMMENT '商品ID',
+  `product_name` varchar(128) NOT NULL COMMENT '商品名称',
+  `product_image` varchar(255) DEFAULT NULL COMMENT '商品图片',
+  `price` decimal(10,2) NOT NULL COMMENT '价格',
+  `quantity` int NOT NULL COMMENT '数量',
+  PRIMARY KEY (`id`),
+  KEY `idx_order_id` (`order_id`),
+  KEY `idx_product_id` (`product_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='订单商品明细表';
 
 -- =================================================================
 -- 4. 社区模块 (Community Module)
@@ -265,17 +347,21 @@ ALTER TABLE `order_info`
 DROP TABLE IF EXISTS `community_post`;
 CREATE TABLE `community_post` (
   `id` bigint NOT NULL AUTO_INCREMENT,
-  `user_id` bigint NOT NULL COMMENT '发布者ID',
-  `content` varchar(2000) DEFAULT NULL COMMENT '文字内容',
-  `media_type` tinyint DEFAULT '1' COMMENT '1-图片, 2-视频',
-  `media_urls` json DEFAULT NULL COMMENT '资源地址 JSON (九宫格)',
-  `related_product_id` bigint DEFAULT NULL COMMENT '关联商品ID(带货)',
-  `like_count` int DEFAULT '0' COMMENT '点赞数',
-  `view_count` int DEFAULT '0' COMMENT '浏览数',
-  `status` tinyint DEFAULT '1' COMMENT '1-正常, 0-屏蔽',
+  `artisan_id` bigint NOT NULL COMMENT '发布匠人ID',
+  `type` varchar(32) NOT NULL COMMENT '动态类型',
+  `title` varchar(128) DEFAULT NULL COMMENT '标题',
+  `content` varchar(4000) NOT NULL COMMENT '文字内容',
+  `images_json` varchar(4000) DEFAULT NULL COMMENT '图片地址 JSON',
+  `tags_json` varchar(2000) DEFAULT NULL COMMENT '标签 JSON',
+  `price` decimal(10,2) DEFAULT NULL COMMENT '关联价格(带货)',
+  `likes_count` int NOT NULL DEFAULT '0' COMMENT '点赞数',
+  `comments_count` int NOT NULL DEFAULT '0' COMMENT '评论数',
+  `is_deleted` tinyint NOT NULL DEFAULT '0' COMMENT '逻辑删除: 0-未删除, 1-已删除',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
-  KEY `idx_user_id` (`user_id`)
+  KEY `idx_artisan_id` (`artisan_id`),
+  KEY `idx_is_deleted` (`is_deleted`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='社区动态表';
 
 -- 帖子评论表 (Post Comment)

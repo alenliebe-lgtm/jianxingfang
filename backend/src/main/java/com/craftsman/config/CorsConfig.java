@@ -1,5 +1,6 @@
 package com.craftsman.config;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.cors.CorsConfiguration;
@@ -10,36 +11,36 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * 跨域配置
- * 允许前端开发服务器访问后端API
+ * 跨域配置：允许的前端源由 CORS_ALLOWED_ORIGINS 环境变量控制（逗号分隔）。
  */
 @Configuration
 public class CorsConfig {
+
+    @Value("${cors.allowed-origins:http://localhost:3000,http://127.0.0.1:3000}")
+    private String allowedOrigins;
+
+    @Value("${cors.allow-credentials:true}")
+    private boolean allowCredentials;
 
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration configuration = new CorsConfiguration();
 
-        // 允许的前端源地址
-        configuration.setAllowedOrigins(Arrays.asList(
-                "http://localhost:5173", // Vite开发服务器
-                "http://localhost:3000", // 其他开发服务器
-                "http://127.0.0.1:5173"));
+        List<String> origins = Arrays.stream(allowedOrigins.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .toList();
+        configuration.setAllowedOriginPatterns(origins);
 
-        // 允许的HTTP方法
         configuration.setAllowedMethods(Arrays.asList(
                 "GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"));
 
-        // 允许的请求头
         configuration.setAllowedHeaders(List.of("*"));
 
-        // 允许携带凭证(Cookie、Authorization等)
-        configuration.setAllowCredentials(true);
+        configuration.setAllowCredentials(allowCredentials);
 
-        // 预检请求缓存时间(秒)
         configuration.setMaxAge(3600L);
 
-        // 暴露的响应头
         configuration.setExposedHeaders(Arrays.asList("Authorization", "Content-Disposition"));
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();

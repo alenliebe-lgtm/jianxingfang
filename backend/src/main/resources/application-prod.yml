@@ -1,0 +1,23 @@
+# 生产环境配置
+spring:
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+    open-in-view: false
+
+  datasource:
+    hikari:
+      maximum-pool-size: 15
+      minimum-idle: 5
+      idle-timeout: 30000
+      max-lifetime: 1800000
+      connection-timeout: 30000
+      pool-name: CraftsmanHikariPool
+
+logging:
+  level:
+    root: INFO
+    com.craftsman: INFO
+    org.springframework.security: WARN
+    org.hibernate.SQL: WARN

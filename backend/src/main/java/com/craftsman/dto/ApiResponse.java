@@ -81,6 +81,17 @@ public class ApiResponse<T> {
     }
 
     /**
+     * 失败响应(带数据)
+     */
+    public static <T> ApiResponse<T> error(int code, String message, T data) {
+        return ApiResponse.<T>builder()
+                .code(code)
+                .message(message)
+                .data(data)
+                .build();
+    }
+
+    /**
      * 未授权
      */
     public static <T> ApiResponse<T> unauthorized(String message) {

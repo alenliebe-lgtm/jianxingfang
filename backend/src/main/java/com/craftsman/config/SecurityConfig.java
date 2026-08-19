@@ -60,6 +60,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/custom/requests/visitor").permitAll()
                         // 寻匠匹配查询(公开)
                         .requestMatchers(HttpMethod.POST, "/api/artisan/match").permitAll()
+                        // 上传的静态资源(图片，实际由 Nginx 托管)
+                        .requestMatchers(HttpMethod.GET, "/uploads/**").permitAll()
 
                         // ========== 定制需求接口 ==========
                         .requestMatchers(HttpMethod.POST, "/api/custom/requests").hasAnyRole("CONSUMER", "ARTISAN")
@@ -80,6 +82,8 @@ public class SecurityConfig {
                         .hasRole("CONSUMER")
                         // 聊天消息(消费者和匠人)
                         .requestMatchers("/api/chat/**").hasAnyRole("CONSUMER", "ARTISAN")
+                        // 图片上传(消费者和匠人)
+                        .requestMatchers("/api/upload/**").hasAnyRole("CONSUMER", "ARTISAN")
 
                         // ========== 管理员专属接口 ==========
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")

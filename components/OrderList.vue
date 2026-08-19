@@ -26,8 +26,9 @@ const reviewOrderId = ref(null)
 const reviewRating = ref(5)
 const reviewContent = ref('')
 const expandedOrderId = ref(null)
-const selectedOrderIds = ref([])
-const batchShipping = ref(false)
+const shippingOrder = ref(null)
+const shippingForm = ref({ logisticsCompany: '', trackingNo: '' })
+const shippingErrors = ref({})
 
 const filter = ref('all')
 const keyword = ref('')
@@ -67,40 +68,10 @@ const filterTabs = [
 
 const canPrev = computed(() => page.value > 0)
 const canNext = computed(() => page.value + 1 < totalPages.value)
-const selectedShipCount = computed(() => selectedOrderIds.value.length)
-const allSelectableOnPageSelected = computed(() => {
-  const selectableIds = orders.value.filter(canSelectForShipping).map((order) => order.id)
-  return selectableIds.length > 0 && selectableIds.every((id) => selectedOrderIds.value.includes(id))
-})
 
 const getStatusInfo = (status) => statusMap[status] || { label: status, color: 'bg-gray-100 text-gray-600' }
 const isCustomOrder = (order) => order?.orderType === 'custom'
 const isStandardOrder = (order) => !isCustomOrder(order)
-const canSelectForShipping = (order) => props.userRole === 'artisan' && order?.status === 'paid'
-const isSelected = (orderId) => selectedOrderIds.value.includes(orderId)
-
-const toggleSelect = (order) => {
-  if (!canSelectForShipping(order)) return
-  if (isSelected(order.id)) {
-    selectedOrderIds.value = selectedOrderIds.value.filter((id) => id !== order.id)
-    return
-  }
-  selectedOrderIds.value = [...selectedOrderIds.value, order.id]
-}
-
-const toggleSelectAllOnPage = () => {
-  const selectableIds = orders.value.filter(canSelectForShipping).map((order) => order.id)
-  if (selectableIds.length === 0) {
-    selectedOrderIds.value = []
-    return
-  }
-  const allSelected = selectableIds.every((id) => selectedOrderIds.value.includes(id))
-  selectedOrderIds.value = allSelected ? [] : selectableIds
-}
-
-const clearSelection = () => {
-  selectedOrderIds.value = []
-}
 
 const getCustomStageLabel = (stage) => {
   if (!stage) return '-'
@@ -306,7 +277,6 @@ const loadOrders = async () => {
     const startIndex = page.value * size.value
     const endIndex = startIndex + size.value
     orders.value = merged.slice(startIndex, endIndex)
-    clearSelection()
   } catch (error) {
     console.error('获取订单列表失败', error)
     orders.value = []
@@ -351,20 +321,49 @@ const handlePayConfirm = async (orderId, paymentMethod) => {
   }
 }
 
-const shipOneOrder = async (order) => {
+const handleShip = (order) => {
   if (isCustomOrder(order)) {
-    await updateCustomOrderStage(order.sourceId, 'SHIPPED')
+    confirmCustomShip(order)
     return
   }
-  await shipOrder(order.sourceId)
+  shippingForm.value = { logisticsCompany: '', trackingNo: '' }
+  shippingErrors.value = {}
+  shippingOrder.value = order
 }
 
-const handleShip = async (order) => {
-  if (!window.confirm('确认发货该订单？将自动生成物流单号。')) return
+const confirmCustomShip = async (order) => {
+  if (!window.confirm('确认该定制订单已发货？')) return
   processingId.value = order.id
   try {
-    await shipOneOrder(order)
-    selectedOrderIds.value = selectedOrderIds.value.filter((id) => id !== order.id)
+    await updateCustomOrderStage(order.sourceId, 'SHIPPED')
+    emit('showNotification', '发货成功')
+    await loadOrders()
+  } catch (error) {
+    console.error('发货失败', error)
+    emit('showNotification', error.message || '发货失败')
+  } finally {
+    processingId.value = null
+  }
+}
+
+const validateShippingForm = () => {
+  const errors = {}
+  if (!shippingForm.value.logisticsCompany.trim()) errors.logisticsCompany = '请填写物流公司'
+  if (!shippingForm.value.trackingNo.trim()) errors.trackingNo = '请填写物流单号'
+  shippingErrors.value = errors
+  return Object.keys(errors).length === 0
+}
+
+const submitShipping = async () => {
+  if (!shippingOrder.value || !validateShippingForm()) return
+  const order = shippingOrder.value
+  processingId.value = order.id
+  try {
+    await shipOrder(order.sourceId, {
+      logisticsCompany: shippingForm.value.logisticsCompany.trim(),
+      trackingNo: shippingForm.value.trackingNo.trim(),
+    })
+    shippingOrder.value = null
     emit('showNotification', '发货成功，物流已更新')
     await loadOrders()
   } catch (error) {
@@ -375,76 +374,10 @@ const handleShip = async (order) => {
   }
 }
 
-/*
-const handleBatchShip = async () => {
-  if (batchShipping.value) return
-  const targetOrders = orders.value.filter((order) => isSelected(order.id) && canSelectForShipping(order))
-  if (targetOrders.length === 0) {
-    emit('showNotification', '请先选择待发货订单')
-    return
-  }
-  if (!window.confirm(`确认发货已选择的 ${targetOrders.length} 个订单吗？`)) return
-
-  batchShipping.value = true
-  let success = 0
-  let failed = 0
-  try {
-    for (const order of targetOrders) {
-      processingId.value = order.id
-      try {
-        await shipOneOrder(order)
-        success += 1
-      } catch (error) {
-        failed += 1
-        console.error('批量发货失败', order.id, error)
-      }
-    }
-    await loadOrders()
-    if (failed > 0) {
-      emit('showNotification', `批量发货完成：成功 ${success}，失败 ${failed}`)
-    } else {
-      emit('showNotification', `已发货 ${success} 个订单`)
-    }
-  } finally {
-    processingId.value = null
-    batchShipping.value = false
-  }
-}
-*/
-
-const handleBatchShip = async () => {
-  if (batchShipping.value) return
-  const targetOrders = orders.value.filter((order) => isSelected(order.id) && canSelectForShipping(order))
-  if (targetOrders.length === 0) {
-    emit('showNotification', 'Please select paid orders first')
-    return
-  }
-  if (!window.confirm(`Ship ${targetOrders.length} selected orders?`)) return
-
-  batchShipping.value = true
-  let success = 0
-  let failed = 0
-  try {
-    for (const order of targetOrders) {
-      processingId.value = order.id
-      try {
-        await shipOneOrder(order)
-        success += 1
-      } catch (error) {
-        failed += 1
-        console.error('Batch shipping failed', order.id, error)
-      }
-    }
-    await loadOrders()
-    if (failed > 0) {
-      emit('showNotification', `Batch shipping done: success ${success}, failed ${failed}`)
-    } else {
-      emit('showNotification', `Shipped ${success} orders`)
-    }
-  } finally {
-    processingId.value = null
-    batchShipping.value = false
-  }
+const cancelShipping = () => {
+  if (processingId.value) return
+  shippingOrder.value = null
+  shippingErrors.value = {}
 }
 
 const handleConfirm = async (order) => {
@@ -557,23 +490,8 @@ onMounted(async () => {
       </button>
     </div>
 
-    <div v-if="userRole === 'artisan'" class="bg-white border border-gray-200 rounded-xl p-3 flex items-center justify-between gap-3">
-      <label class="inline-flex items-center gap-2 text-sm text-gray-600">
-        <input
-          type="checkbox"
-          :checked="allSelectableOnPageSelected"
-          @change="toggleSelectAllOnPage"
-          class="w-4 h-4 rounded border-gray-300 text-artisan-500 focus:ring-artisan-500"
-        />
-        全选本页待发货
-      </label>
-      <button
-        @click="handleBatchShip"
-        :disabled="selectedShipCount === 0 || batchShipping"
-        class="px-4 py-2 text-sm bg-artisan-500 text-white rounded-lg hover:bg-artisan-600 disabled:opacity-50 disabled:cursor-not-allowed"
-      >
-        {{ batchShipping ? '发货中...' : `发货所选(${selectedShipCount})` }}
-      </button>
+    <div v-if="userRole === 'artisan'" class="bg-white border border-gray-200 rounded-xl p-3 text-sm text-gray-500">
+      提示：每个订单需单独填写物流公司与单号后发货。
     </div>
 
     <div v-if="loading" class="p-12 text-center text-gray-400">加载订单中...</div>
@@ -591,7 +509,7 @@ onMounted(async () => {
             <button
               v-if="false && userRole === 'artisan' && isCustomOrder(order) && order.status === 'paid'"
               @click="handleShip(order)"
-              :disabled="processingId === order.id || batchShipping"
+              :disabled="processingId === order.id"
               class="px-4 py-2 bg-artisan-500 text-white text-sm rounded hover:bg-artisan-600 disabled:opacity-50"
             >
               {{ processingId === order.id ? '处理中...' : '立即发货' }}
@@ -605,15 +523,6 @@ onMounted(async () => {
             </span>
           </div>
           <div class="flex items-center gap-3">
-            <label v-if="canSelectForShipping(order)" class="inline-flex items-center gap-1.5 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                :checked="isSelected(order.id)"
-                @change="toggleSelect(order)"
-                class="w-4 h-4 rounded border-gray-300 text-artisan-500 focus:ring-artisan-500"
-              />
-              <span class="text-xs text-gray-600">选择发货</span>
-            </label>
             <span :class="['px-3 py-1 rounded-full text-xs font-bold', getStatusInfo(order.status).color]">{{ getStatusInfo(order.status).label }}</span>
           </div>
         </div>
@@ -653,7 +562,7 @@ onMounted(async () => {
             <button
               v-if="userRole === 'consumer' && order.status === 'shipped'"
               @click="handleConfirm(order)"
-              :disabled="processingId === order.id || batchShipping"
+              :disabled="processingId === order.id"
               class="px-4 py-2 bg-gray-800 text-white text-sm rounded hover:bg-gray-900 disabled:opacity-50"
             >
               {{ processingId === order.id ? '处理中...' : '确认收货' }}
@@ -791,5 +700,49 @@ onMounted(async () => {
       @pay="handlePayConfirm"
       @close="payingOrder = null"
     />
+
+    <!-- 匠人发货表单 -->
+    <div v-if="shippingOrder" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+      <div class="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden animate-fade-in">
+        <div class="px-6 py-4 border-b border-gray-100">
+          <h3 class="text-lg font-bold text-gray-800">填写物流信息</h3>
+          <p class="text-xs text-gray-500 mt-1">订单号 {{ shippingOrder.orderNo || shippingOrder.id }}</p>
+        </div>
+        <div class="px-6 py-5 space-y-4">
+          <div>
+            <label class="block text-sm font-medium text-gray-700 mb-1">物流公司 <span class="text-red-500">*</span></label>
+            <input v-model="shippingForm.logisticsCompany" type="text" maxlength="64" placeholder="如：顺丰、中通、圆通"
+                   class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-artisan-400 focus:border-transparent outline-none" />
+            <p v-if="shippingErrors.logisticsCompany" class="mt-1 text-xs text-red-500">{{ shippingErrors.logisticsCompany }}</p>
+          </div>
+          <div>
+            <label class="block text-sm font-medium text-gray-700 mb-1">物流单号 <span class="text-red-500">*</span></label>
+            <input v-model="shippingForm.trackingNo" type="text" maxlength="64" placeholder="物流运单号"
+                   class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-artisan-400 focus:border-transparent outline-none" />
+            <p v-if="shippingErrors.trackingNo" class="mt-1 text-xs text-red-500">{{ shippingErrors.trackingNo }}</p>
+          </div>
+          <div v-if="shippingOrder.receiverName" class="bg-gray-50 rounded-lg p-3 text-xs text-gray-600 space-y-1">
+            <div>收货人：{{ shippingOrder.receiverName }}</div>
+            <div>电话：{{ shippingOrder.receiverPhone }}</div>
+            <div>地址：{{ shippingOrder.shippingAddress }}</div>
+          </div>
+        </div>
+        <div class="px-6 py-4 bg-gray-50 flex justify-end gap-3">
+          <button @click="cancelShipping" :disabled="processingId === shippingOrder.id"
+                  class="px-4 py-2 text-gray-600 hover:bg-gray-100 rounded disabled:opacity-50">取消</button>
+          <button @click="submitShipping" :disabled="processingId === shippingOrder.id"
+                  class="px-5 py-2 bg-artisan-500 text-white rounded-lg hover:bg-artisan-600 disabled:opacity-50 flex items-center">
+            <template v-if="processingId === shippingOrder.id">
+              <svg class="animate-spin -ml-1 mr-2 h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+              </svg>
+              提交中...
+            </template>
+            <span v-else>确认发货</span>
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>

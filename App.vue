@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import ChatWindow from './components/ChatWindow.vue'
 import CustomRequestModal from './components/CustomRequestModal.vue'
 import LoginScreen from './components/LoginScreen.vue'
@@ -15,7 +15,10 @@ import {
   getCart,
   addToCart,
   logout,
-  getChatConversations,
+  getConversations,
+  getUnreadTotal,
+  getOrCreateConversation,
+  markConversationRead,
   updateCustomRequestStatus,
 } from './services/apiService.js'
 
@@ -36,10 +39,12 @@ const selectedProduct = ref(null)
 const updatingRequestId = ref(null)
 
 const activeRequestId = ref(undefined)
-const activeArtisanId = ref(undefined)
+const activeConversationId = ref(undefined)
 const conversations = ref([])
 const isLoadingConversations = ref(false)
+const unreadTotal = ref(0)
 let conversationFetchSeq = 0
+let unreadPollTimer = null
 
 const showNotification = (message) => {
   notification.value = message
@@ -169,6 +174,13 @@ const syncAuthStateFromStorage = () => {
 
 onMounted(() => {
   syncAuthStateFromStorage()
+  if (isLoggedIn.value && (userRole.value === 'consumer' || userRole.value === 'artisan')) {
+    startUnreadPolling()
+  }
+})
+
+onUnmounted(() => {
+  stopUnreadPolling()
 })
 
 const handleLogin = (role, username, userInfo) => {
@@ -179,6 +191,9 @@ const handleLogin = (role, username, userInfo) => {
   isLoggedIn.value = true
   currentView.value = 'home'
   sessionStorage.setItem(AUTH_USER_KEY, JSON.stringify({ role: normalizedRole, username, userInfo }))
+  if (normalizedRole === 'consumer' || normalizedRole === 'artisan') {
+    startUnreadPolling()
+  }
 }
 
 const handleLogout = () => {
@@ -192,8 +207,10 @@ const handleLogout = () => {
   currentView.value = 'home'
   notification.value = null
   activeRequestId.value = undefined
-  activeArtisanId.value = undefined
+  activeConversationId.value = undefined
   conversations.value = []
+  unreadTotal.value = 0
+  stopUnreadPolling()
 }
 
 const updateCartCount = async () => {
@@ -222,6 +239,7 @@ const fetchRequests = async () => {
       deadline: item.deadline || '',
       referenceImages: [],
       status: item.status || 'communicating',
+      assignedArtisanId: item.assignedArtisanId || null,
       visitorInfo: item.visitorInfo,
       createdAt: item.createdAt || Date.now(),
     }))
@@ -233,18 +251,16 @@ const fetchRequests = async () => {
   }
 }
 
-const fetchConversations = async (requestId) => {
-  if (!requestId) return
+const fetchConversations = async () => {
   const seq = ++conversationFetchSeq
   isLoadingConversations.value = true
   try {
-    const data = await getChatConversations(requestId)
-    if (seq !== conversationFetchSeq || String(activeRequestId.value || '') !== String(requestId || '')) return
+    const data = await getConversations()
+    if (seq !== conversationFetchSeq) return
     conversations.value = data || []
-    if (conversations.value.length > 0 && !activeArtisanId.value) {
-      activeArtisanId.value = conversations.value[0].artisanId
-    } else if (conversations.value.length === 0) {
-      activeArtisanId.value = undefined
+    // 若当前激活会话已不在列表中（如对方删除），清空
+    if (activeConversationId.value && !conversations.value.find(c => c.id === activeConversationId.value)) {
+      activeConversationId.value = conversations.value[0]?.id
     }
   } catch (error) {
     if (seq !== conversationFetchSeq) return
@@ -253,6 +269,48 @@ const fetchConversations = async (requestId) => {
   } finally {
     if (seq !== conversationFetchSeq) return
     isLoadingConversations.value = false
+  }
+}
+
+const fetchUnreadTotal = async () => {
+  if (!isLoggedIn.value || userRole.value === 'admin' || userRole.value === 'visitor') {
+    unreadTotal.value = 0
+    return
+  }
+  try {
+    unreadTotal.value = await getUnreadTotal()
+  } catch (error) {
+    // 静默失败，红点不阻塞主流程
+  }
+}
+
+const openConversation = (conversationId) => {
+  activeConversationId.value = conversationId
+  // 进入会话即标记已读
+  if (conversationId) {
+    markConversationRead(conversationId).then(() => {
+      fetchUnreadTotal()
+      // 本地立即清零该会话未读红点
+      const c = conversations.value.find(item => item.id === conversationId)
+      if (c) c.unreadCount = 0
+    }).catch(() => {})
+  }
+}
+
+const startUnreadPolling = () => {
+  stopUnreadPolling()
+  unreadPollTimer = setInterval(() => {
+    fetchUnreadTotal()
+    // 在消息视图时同步刷新会话列表
+    if (currentView.value === 'chat') fetchConversations()
+  }, 30000)
+  fetchUnreadTotal()
+}
+
+const stopUnreadPolling = () => {
+  if (unreadPollTimer) {
+    clearInterval(unreadPollTimer)
+    unreadPollTimer = null
   }
 }
 
@@ -269,16 +327,34 @@ watch([currentView, userRole, activeRequestId], () => {
   if (currentView.value !== 'cart' && userRole.value === 'consumer') {
     updateCartCount()
   }
-  if (currentView.value === 'chat' && activeRequestId.value) {
-    fetchConversations(activeRequestId.value)
+  if (currentView.value === 'chat') {
+    fetchConversations()
   }
 })
 
-const handleOpenChat = (requestId) => {
-  activeRequestId.value = requestId
-  activeArtisanId.value = undefined
-  conversations.value = []
-  currentView.value = 'chat'
+const handleOpenChat = async (request) => {
+  // 从定制需求进入：需要匠人已分配，先获取或创建会话，再跳到消息视图
+  const requestId = typeof request === 'object' ? request?.id : request
+  const artisanId = typeof request === 'object' ? request?.assignedArtisanId : null
+  if (!requestId) {
+    showNotification('缺少需求信息，无法打开聊天')
+    return
+  }
+  if (!artisanId) {
+    showNotification('该需求尚未分配匠人，暂无法沟通')
+    return
+  }
+  try {
+    const conv = await getOrCreateConversation({ artisanId: String(artisanId), requirementId: String(requestId) })
+    activeRequestId.value = requestId
+    activeConversationId.value = conv?.id
+    currentView.value = 'chat'
+    await fetchConversations()
+    openConversation(conv?.id)
+  } catch (error) {
+    console.error('打开聊天失败', error)
+    showNotification(error.message || '打开聊天失败')
+  }
 }
 
 const handleAddToCart = async (product) => {
@@ -331,8 +407,8 @@ const currentUser = computed(() => {
 })
 
 const targetUser = computed(() => {
-  if (activeArtisanId.value && conversations.value.length > 0) {
-    const conversation = conversations.value.find(item => String(item.artisanId) === String(activeArtisanId.value))
+  if (activeConversationId.value && conversations.value.length > 0) {
+    const conversation = conversations.value.find(item => String(item.id) === String(activeConversationId.value))
     if (conversation) {
       return {
         id: conversation.targetId,
@@ -353,6 +429,12 @@ const targetUser = computed(() => {
     status: 'active',
     joinDate: Date.now(),
   }
+})
+
+const activeConversationRequirementId = computed(() => {
+  if (!activeConversationId.value) return undefined
+  const c = conversations.value.find(item => String(item.id) === String(activeConversationId.value))
+  return c?.requirementId
 })
 
 const navItems = computed(() => {
@@ -442,7 +524,7 @@ const handleCheckoutSuccess = async (orderCount = 0) => {
 const handleCloseChat = () => {
   currentView.value = 'custom'
   activeRequestId.value = undefined
-  activeArtisanId.value = undefined
+  activeConversationId.value = undefined
 }
 </script>
 
@@ -480,6 +562,9 @@ const handleCloseChat = () => {
                 <svg v-if="nav.iconType === 'chat'" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"></path></svg>
                 <svg v-if="nav.iconType === 'orders'" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01"></path></svg>
                 <span class="font-medium">{{ nav.label }}</span>
+                <span v-if="nav.iconType === 'chat' && unreadTotal > 0" class="inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-bold leading-none text-white bg-red-500 rounded-full">
+                  {{ unreadTotal > 99 ? '99+' : unreadTotal }}
+                </span>
               </button>
             </div>
 
@@ -606,7 +691,7 @@ const handleCloseChat = () => {
                   >
                     {{ updatingRequestId === request.id ? '更新中...' : getStageActionLabel(getNextStage(request.status)) }}
                   </button>
-                  <button @click="handleOpenChat(request.id)" class="text-sm font-medium text-white bg-artisan-500 hover:bg-artisan-600 px-4 py-1.5 rounded-lg transition-colors flex items-center shadow-sm">
+                  <button @click="handleOpenChat(request)" class="text-sm font-medium text-white bg-artisan-500 hover:bg-artisan-600 px-4 py-1.5 rounded-lg transition-colors flex items-center shadow-sm">
                     <svg class="w-4 h-4 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"></path></svg>
                     {{ userRole === 'artisan' ? '处理需求' : '沟通详情' }}
                   </button>
@@ -625,41 +710,46 @@ const handleCloseChat = () => {
       <div v-if="currentView === 'chat'" class="h-full pb-4 animate-fade-in">
         <div class="h-full flex gap-6">
           <div class="hidden md:flex w-80 flex-col bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-            <div class="p-4 border-b border-gray-100 font-bold text-gray-700">当前沟通 (#{{ activeRequestId }})</div>
+            <div class="p-4 border-b border-gray-100 font-bold text-gray-700">消息</div>
             <div class="flex-1 overflow-y-auto">
               <div v-if="isLoadingConversations" class="p-4 text-center text-gray-400">加载中...</div>
               <template v-else-if="conversations.length > 0">
                 <div
                   v-for="conversation in conversations"
-                  :key="conversation.artisanId"
-                  @click="activeArtisanId = conversation.artisanId"
-                  :class="['p-4 cursor-pointer hover:bg-orange-50/50 transition-colors', activeArtisanId === conversation.artisanId ? 'border-l-4 border-artisan-500 bg-orange-50/50' : 'border-l-4 border-transparent border-b border-b-gray-50']"
+                  :key="conversation.id"
+                  @click="openConversation(conversation.id)"
+                  :class="['p-4 cursor-pointer hover:bg-orange-50/50 transition-colors', activeConversationId === conversation.id ? 'border-l-4 border-artisan-500 bg-orange-50/50' : 'border-l-4 border-transparent border-b border-b-gray-50']"
                 >
                   <div class="flex items-center space-x-3">
-                    <img :src="conversation.targetAvatar || `https://ui-avatars.com/api/?name=${encodeURIComponent(conversation.targetName)}&background=ccc`" class="w-10 h-10 rounded-full" :alt="conversation.targetName" />
+                    <img :src="conversation.targetAvatar || `https://ui-avatars.com/api/?name=${encodeURIComponent(conversation.targetName)}&background=ccc`" class="w-10 h-10 rounded-full flex-shrink-0" :alt="conversation.targetName" />
                     <div class="flex-1 min-w-0">
-                      <h4 class="font-bold text-gray-800 truncate">{{ conversation.targetName }}</h4>
-                      <p class="text-xs text-gray-500 truncate">{{ conversation.targetRole === 'artisan' ? '匠人' : '客户' }}</p>
+                      <div class="flex items-center justify-between">
+                        <h4 class="font-bold text-gray-800 truncate">{{ conversation.targetName }}</h4>
+                        <span v-if="conversation.unreadCount > 0" class="inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-bold leading-none text-white bg-red-500 rounded-full flex-shrink-0 ml-2">{{ conversation.unreadCount > 99 ? '99+' : conversation.unreadCount }}</span>
+                      </div>
+                      <p class="text-xs text-gray-500 truncate mt-0.5">{{ conversation.lastMessagePreview || (conversation.targetRole === 'artisan' ? '匠人' : '客户') }}</p>
+                      <p v-if="conversation.lastMessageAt" class="text-[10px] text-gray-400 mt-0.5">{{ new Date(conversation.lastMessageAt).toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) }}</p>
                     </div>
                   </div>
                 </div>
               </template>
-              <div v-else class="p-4 text-center text-gray-400 text-sm">暂无参与中的沟通</div>
+              <div v-else class="p-4 text-center text-gray-400 text-sm">暂无会话，从定制需求或商品页发起沟通</div>
             </div>
           </div>
 
           <div class="flex-1 h-full">
             <ChatWindow
-              v-if="activeRequestId"
-              :key="`${activeRequestId}-${activeArtisanId || 'default'}`"
-              :requestId="activeRequestId"
-              :artisanId="activeArtisanId"
+              v-if="activeConversationId"
+              :key="activeConversationId"
+              :conversationId="activeConversationId"
+              :requirementId="activeConversationRequirementId"
               :currentUser="currentUser"
               :targetUser="targetUser"
               @close="handleCloseChat"
+              @messages-read="fetchUnreadTotal"
             />
             <div v-else class="h-full flex items-center justify-center bg-white rounded-2xl border border-gray-100 shadow-sm text-gray-400">
-              请选择一个需求开始沟通
+              请选择左侧一个会话开始沟通
             </div>
           </div>
         </div>

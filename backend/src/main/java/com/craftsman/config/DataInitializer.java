@@ -230,6 +230,10 @@ public class DataInitializer implements CommandLineRunner {
                 .totalAmount(totalAmount)
                 .status(status)
                 .paymentMethod(paymentMethod)
+                .receiverName("张三")
+                .receiverPhone("13800138000")
+                .shippingAddress("北京市朝阳区建国路88号 SOHO 现代城 A座 1802")
+                .remark("演示订单，请勿发货")
                 .build();
 
         if (Order.STATUS_PAID.equals(status) || Order.STATUS_SHIPPED.equals(status)

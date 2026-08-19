@@ -16,26 +16,33 @@ import java.util.List;
 public interface ChatMessageRepository extends JpaRepository<ChatMessage, Long> {
 
     /**
-     * 按定制需求ID查询消息，按时间正序排列 (兼容旧有，仅用于没传artisanId的情况)
+     * 会话最近消息（倒序分页，用于首屏取最近 N 条）
      */
-    List<ChatMessage> findByRequirementIdOrderByCreatedAtAsc(Long requirementId);
+    @Query("SELECT c FROM ChatMessage c WHERE c.conversationId = :conversationId ORDER BY c.id DESC")
+    List<ChatMessage> findByConversationIdOrderByIdDesc(@Param("conversationId") Long conversationId,
+            org.springframework.data.domain.Pageable pageable);
 
     /**
-     * 按定制需求ID和匠人ID查询消息，按时间正序排列
+     * 增量拉取：会话内 id 大于 afterId 的消息（正序）
      */
-    List<ChatMessage> findByRequirementIdAndArtisanIdOrderByCreatedAtAsc(Long requirementId, Long artisanId);
+    List<ChatMessage> findByConversationIdAndIdGreaterThanOrderByIdAsc(Long conversationId, Long afterId);
 
     /**
-     * 查询某个需求中所有参与聊天的匠人ID
-     */
-    @Query("SELECT DISTINCT c.artisanId FROM ChatMessage c WHERE c.requirementId = :requirementId AND c.artisanId IS NOT NULL")
-    List<Long> findDistinctArtisanIdByRequirementId(@Param("requirementId") Long requirementId);
-
-    /**
-     * 将某个定制需求由于特定匠人下，对方发送的未读消息标记为已读
+     * 把某会话下对方发送的未读消息标记为已读
      */
     @Modifying
-    @Query("UPDATE ChatMessage c SET c.isRead = true WHERE c.requirementId = :requirementId AND c.artisanId = :artisanId AND c.senderId != :currentUserId AND c.isRead = false")
-    void markMessagesAsRead(@Param("requirementId") Long requirementId, @Param("artisanId") Long artisanId,
-            @Param("currentUserId") Long currentUserId);
+    @Query("UPDATE ChatMessage c SET c.isRead = true WHERE c.conversationId = :conversationId AND c.senderId != :currentUserId AND c.isRead = false")
+    void markConversationRead(@Param("conversationId") Long conversationId, @Param("currentUserId") Long currentUserId);
+
+    /**
+     * 某会话内对方发来的未读数
+     */
+    @Query("SELECT COUNT(c) FROM ChatMessage c WHERE c.conversationId = :conversationId AND c.senderId != :currentUserId AND c.isRead = false")
+    Long countUnreadInConversation(@Param("conversationId") Long conversationId, @Param("currentUserId") Long currentUserId);
+
+    /**
+     * 我参与的所有会话的未读总数（对方发来且未读）
+     */
+    @Query("SELECT COUNT(c) FROM ChatMessage c WHERE c.conversationId IN :conversationIds AND c.senderId != :currentUserId AND c.isRead = false")
+    Long countUnreadTotal(@Param("conversationIds") List<Long> conversationIds, @Param("currentUserId") Long currentUserId);
 }

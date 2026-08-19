@@ -10,6 +10,11 @@ spring:
   profiles:
     active: ${SPRING_PROFILES_ACTIVE:dev}
 
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 10MB
+
   datasource:
     url: ${DB_URL:jdbc:mysql://127.0.0.1:3306/craftsman_db?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
     username: ${DB_USERNAME:root}
@@ -36,6 +41,11 @@ jwt:
 cors:
   allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://127.0.0.1:3000}
   allow-credentials: ${CORS_ALLOW_CREDENTIALS:true}
+
+app:
+  upload:
+    dir: ${UPLOAD_DIR:uploads}
+    url-prefix: ${UPLOAD_URL_PREFIX:/uploads}
 
 logging:
   level:

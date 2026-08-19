@@ -1,23 +1,22 @@
 package com.craftsman.controller;
 
 import com.craftsman.dto.ApiResponse;
-import com.craftsman.entity.CustomRequirement;
+import com.craftsman.entity.Conversation;
 import com.craftsman.entity.User;
 import com.craftsman.repository.UserRepository;
 import com.craftsman.service.ChatService;
-import com.craftsman.service.RequirementAccessService;
+import com.craftsman.service.ConversationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
 /**
  * 聊天控制器
- * 处理定制需求中的消息收发
+ * 基于会话(conversation)的消息收发
  */
 @RestController
 @RequestMapping("/api/chat")
@@ -25,80 +24,78 @@ import java.util.Map;
 public class ChatController {
 
     private final ChatService chatService;
+    private final ConversationService conversationService;
     private final UserRepository userRepository;
-    private final RequirementAccessService requirementAccessService;
 
     /**
-     * 获取指定定制需求的会话列表
-     * GET /api/chat/{requirementId}/conversations
+     * 我的全局会话列表
+     * GET /api/chat/conversations
      */
-    @GetMapping("/{requirementId}/conversations")
-    public ApiResponse<List<ChatService.ConversationDTO>> getConversations(
-            @PathVariable Long requirementId,
+    @GetMapping("/conversations")
+    public ApiResponse<List<ConversationService.ConversationDTO>> getMyConversations(
             @AuthenticationPrincipal UserDetails userDetails) {
         try {
             User user = getCurrentUser(userDetails);
-            requirementAccessService.requireAccessibleRequirement(requirementId, user);
-            return ApiResponse.success(chatService.getConversations(requirementId, user));
+            return ApiResponse.success(conversationService.listMyConversations(user));
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }
     }
 
     /**
-     * 获取指定定制需求和匠人的聊天记录
-     * GET /api/chat/{requirementId}/messages?artisanId=xxx
+     * 全局未读消息总数（导航红点）
+     * GET /api/chat/unread-total
      */
-    @GetMapping("/{requirementId}/messages")
-    public ApiResponse<List<ChatService.ChatMessageDTO>> getMessages(
-            @PathVariable Long requirementId,
-            @RequestParam(required = false) Long artisanId,
-            @AuthenticationPrincipal UserDetails userDetails) {
+    @GetMapping("/unread-total")
+    public ApiResponse<Long> getUnreadTotal(@AuthenticationPrincipal UserDetails userDetails) {
         try {
             User user = getCurrentUser(userDetails);
-            CustomRequirement req = requirementAccessService.requireAccessibleRequirement(requirementId, user);
-
-            Long targetArtisanId = resolveTargetArtisanId(user, req, artisanId, false);
-            if (targetArtisanId == null) {
-                return ApiResponse.success(Collections.emptyList());
-            }
-
-            return ApiResponse.success(chatService.getMessages(requirementId, targetArtisanId));
+            return ApiResponse.success(conversationService.getUnreadTotal(user.getId()));
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }
     }
 
     /**
-     * 发送消息
-     * POST /api/chat/{requirementId}/messages
-     * body: { "type": "text", "content": "消息内容", "artisanId": "xxx" }
-     * 或: { "type": "image", "imageUrl": "图片URL", "artisanId": "xxx" }
+     * 获取会话消息（首屏最近 N 条 / 增量 afterId）
+     * GET /api/chat/conversations/{id}/messages?afterId=xxx
      */
-    @PostMapping("/{requirementId}/messages")
-    public ApiResponse<ChatService.ChatMessageDTO> sendMessage(
-            @PathVariable Long requirementId,
+    @GetMapping("/conversations/{id}/messages")
+    public ApiResponse<List<ChatService.ChatMessageDTO>> getConversationMessages(
+            @PathVariable Long id,
+            @RequestParam(required = false) Long afterId,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        try {
+            User user = getCurrentUser(userDetails);
+            conversationService.requireBelong(id, user.getId());
+            return ApiResponse.success(chatService.getConversationMessages(id, afterId));
+        } catch (Exception e) {
+            return ApiResponse.error(e.getMessage());
+        }
+    }
+
+    /**
+     * 发送会话消息
+     * POST /api/chat/conversations/{id}/messages
+     * body: { "type": "text"|"image", "content": "...", "imageUrl": "..." }
+     */
+    @PostMapping("/conversations/{id}/messages")
+    public ApiResponse<ChatService.ChatMessageDTO> sendConversationMessage(
+            @PathVariable Long id,
             @AuthenticationPrincipal UserDetails userDetails,
-            @RequestBody Map<String, String> body) {
+            @RequestBody Map<String, Object> body) {
         try {
             User user = getCurrentUser(userDetails);
-            Long userId = user.getId();
+            Conversation conv = conversationService.requireBelong(id, user.getId());
 
-            CustomRequirement req = requirementAccessService.requireAccessibleRequirement(requirementId, user);
-            Long requestedArtisanId = parseLong(body.get("artisanId"));
-            Long targetArtisanId = resolveTargetArtisanId(user, req, requestedArtisanId, true);
-
-            if (targetArtisanId == null) {
-                return ApiResponse.error("该需求尚未分配匠人");
-            }
-
-            String type = body.getOrDefault("type", "text");
-
+            String type = String.valueOf(body.getOrDefault("type", "text"));
             ChatService.ChatMessageDTO msg;
             if ("image".equals(type)) {
-                msg = chatService.sendImageMessage(requirementId, targetArtisanId, userId, body.get("imageUrl"));
+                msg = chatService.sendImageMessageByConversation(id, user.getId(),
+                        String.valueOf(body.get("imageUrl")), conv.getRequirementId());
             } else {
-                msg = chatService.sendTextMessage(requirementId, targetArtisanId, userId, body.get("content"));
+                msg = chatService.sendTextMessageByConversation(id, user.getId(),
+                        String.valueOf(body.get("content")), conv.getRequirementId());
             }
             return ApiResponse.success(msg);
         } catch (Exception e) {
@@ -107,24 +104,48 @@ public class ChatController {
     }
 
     /**
-     * 标记消息为已读
-     * PUT /api/chat/{requirementId}/read?artisanId=xxx
+     * 标记会话已读
+     * PUT /api/chat/conversations/{id}/read
      */
-    @PutMapping("/{requirementId}/read")
-    public ApiResponse<Void> markAsRead(@PathVariable Long requirementId,
-            @RequestParam(required = false) Long artisanId,
+    @PutMapping("/conversations/{id}/read")
+    public ApiResponse<Void> markConversationRead(@PathVariable Long id,
             @AuthenticationPrincipal UserDetails userDetails) {
         try {
             User user = getCurrentUser(userDetails);
-            Long userId = user.getId();
-
-            CustomRequirement req = requirementAccessService.requireAccessibleRequirement(requirementId, user);
-            Long targetArtisanId = resolveTargetArtisanId(user, req, artisanId, false);
-
-            if (targetArtisanId != null) {
-                chatService.markMessagesAsRead(requirementId, targetArtisanId, userId);
-            }
+            conversationService.requireBelong(id, user.getId());
+            chatService.markConversationRead(id, user.getId());
             return ApiResponse.success(null);
+        } catch (Exception e) {
+            return ApiResponse.error(e.getMessage());
+        }
+    }
+
+    /**
+     * 获取或创建会话（按需求进入聊天时调用）
+     * POST /api/chat/conversations  body: { "artisanId": xxx, "requirementId": xxx }
+     */
+    @PostMapping("/conversations")
+    public ApiResponse<ConversationService.ConversationDTO> getOrCreateConversation(
+            @AuthenticationPrincipal UserDetails userDetails,
+            @RequestBody Map<String, Object> body) {
+        try {
+            User user = getCurrentUser(userDetails);
+            Long artisanId = parseLenient(String.valueOf(body.get("artisanId")));
+            Long requirementId = parseLenient(String.valueOf(body.get("requirementId")));
+            if (artisanId == null) {
+                return ApiResponse.error("缺少匠人ID");
+            }
+            Long consumerId = user.isConsumer() ? user.getId() : parseLenient(String.valueOf(body.get("consumerId")));
+            Long artisanIdFinal = user.isArtisan() ? user.getId() : artisanId;
+            if (consumerId == null) {
+                return ApiResponse.error("缺少买家ID");
+            }
+            Conversation conv = conversationService.getOrCreateConversation(consumerId, artisanIdFinal, requirementId);
+            // 复用列表逻辑返回单条带对方信息的会话
+            List<ConversationService.ConversationDTO> list = conversationService.listMyConversations(user);
+            ConversationService.ConversationDTO dto = list.stream()
+                    .filter(c -> c.getId().equals(conv.getId().toString())).findFirst().orElse(null);
+            return ApiResponse.success(dto);
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }
@@ -135,37 +156,17 @@ public class ChatController {
                 .orElseThrow(() -> new RuntimeException("用户不存在"));
     }
 
-    private Long resolveTargetArtisanId(User user, CustomRequirement requirement, Long requestedArtisanId, boolean strict) {
-        Long assignedArtisanId = requirement.getAssignedArtisanId();
-
-        if (user.isArtisan()) {
-            if (requestedArtisanId != null && !user.getId().equals(requestedArtisanId)) {
-                throw new RuntimeException("无权访问该需求");
-            }
-            return user.getId();
-        }
-
-        if (user.isConsumer()) {
-            if (requestedArtisanId != null && assignedArtisanId != null && !assignedArtisanId.equals(requestedArtisanId)) {
-                throw new RuntimeException("无权访问该需求");
-            }
-            if (strict && requestedArtisanId != null && assignedArtisanId == null) {
-                throw new RuntimeException("无权访问该需求");
-            }
-            return assignedArtisanId;
-        }
-
-        return requestedArtisanId != null ? requestedArtisanId : assignedArtisanId;
-    }
-
-    private Long parseLong(String value) {
-        if (value == null || value.isBlank()) {
+    /**
+     * 宽松解析：null/"null"/空字符串 返回 null，不抛异常（用于 requirementId 等可空字段）
+     */
+    private Long parseLenient(String value) {
+        if (value == null || value.isBlank() || "null".equals(value)) {
             return null;
         }
         try {
             return Long.valueOf(value);
         } catch (NumberFormatException e) {
-            throw new RuntimeException("artisanId 参数非法");
+            return null;
         }
     }
 

@@ -5,6 +5,7 @@ import com.craftsman.entity.Order;
 import com.craftsman.entity.OrderItem;
 import com.craftsman.entity.Product;
 import com.craftsman.entity.User;
+import com.craftsman.dto.order.CreateOrderRequest;
 import com.craftsman.repository.CartItemRepository;
 import com.craftsman.repository.OrderItemRepository;
 import com.craftsman.repository.OrderRepository;
@@ -29,7 +30,6 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -48,7 +48,10 @@ public class OrderService {
     private final ObjectMapper objectMapper;
 
     @Transactional
-    public List<OrderDTO> createOrder(Long userId) {
+    public List<OrderDTO> createOrder(Long userId, CreateOrderRequest req) {
+        if (req == null) {
+            throw new RuntimeException("收货信息不能为空");
+        }
         List<CartItem> cartItems = cartItemRepository.findByUserId(userId);
         if (cartItems.isEmpty()) {
             throw new RuntimeException("Cart is empty");
@@ -90,6 +93,10 @@ public class OrderService {
                     .userId(userId)
                     .totalAmount(totalAmount)
                     .status(Order.STATUS_PENDING_PAYMENT)
+                    .receiverName(req.getReceiverName())
+                    .receiverPhone(req.getReceiverPhone())
+                    .shippingAddress(req.getShippingAddress())
+                    .remark(req.getRemark())
                     .build();
             order = orderRepository.save(order);
 
@@ -211,8 +218,15 @@ public class OrderService {
     }
 
     @Transactional
-    public void shipOrder(Long orderId, Long userId, String role) {
+    public void shipOrder(Long orderId, Long userId, String role, String logisticsCompany, String trackingNo) {
         requireRole(role, "artisan");
+
+        if (logisticsCompany == null || logisticsCompany.isBlank()) {
+            throw new RuntimeException("物流公司不能为空");
+        }
+        if (trackingNo == null || trackingNo.isBlank()) {
+            throw new RuntimeException("物流单号不能为空");
+        }
 
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new RuntimeException("Order not found"));
@@ -225,8 +239,8 @@ public class OrderService {
         }
 
         order.setStatus(Order.STATUS_SHIPPED);
-        order.setLogisticsCompany("SF Express");
-        order.setTrackingNo("SF" + System.currentTimeMillis());
+        order.setLogisticsCompany(logisticsCompany.trim());
+        order.setTrackingNo(trackingNo.trim());
         order.setShippedAt(LocalDateTime.now());
         orderRepository.save(order);
     }
@@ -435,6 +449,10 @@ public class OrderService {
                 .timeline(timeline)
                 .buyer(buyerDTO)
                 .artisan(artisanDTO)
+                .receiverName(order.getReceiverName())
+                .receiverPhone(maskMobile(order.getReceiverPhone()))
+                .shippingAddress(order.getShippingAddress())
+                .remark(order.getRemark())
                 .build();
     }
 
@@ -550,6 +568,10 @@ public class OrderService {
         private List<TimelineDTO> timeline;
         private BuyerDTO buyer;
         private ArtisanDTO artisan;
+        private String receiverName;
+        private String receiverPhone;
+        private String shippingAddress;
+        private String remark;
 
         @lombok.Data
         @lombok.Builder

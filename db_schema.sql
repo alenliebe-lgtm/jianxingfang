@@ -260,11 +260,29 @@ CREATE TABLE `custom_logistics` (
   KEY `idx_tracking_no` (`tracking_no`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='物流表';
 
+-- 聊天会话表 (Conversation - 买家与匠人的全局会话,需求可选)
+DROP TABLE IF EXISTS `conversation`;
+CREATE TABLE `conversation` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `consumer_id` bigint NOT NULL COMMENT '买家用户ID',
+  `artisan_id` bigint NOT NULL COMMENT '匠人用户ID',
+  `requirement_id` bigint DEFAULT NULL COMMENT '关联定制需求(可空,售前/售后咨询无)',
+  `last_message_id` bigint DEFAULT NULL COMMENT '最后一条消息ID(冗余,加速列表)',
+  `last_message_preview` varchar(200) DEFAULT NULL COMMENT '最后消息预览',
+  `last_message_at` datetime DEFAULT NULL COMMENT '最后消息时间',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_pair_req` (`consumer_id`,`artisan_id`,`requirement_id`),
+  KEY `idx_artisan` (`artisan_id`),
+  KEY `idx_consumer` (`consumer_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='聊天会话表';
+
 -- 聊天消息表 (Chat Message - 用于定制需求在线沟通)
 DROP TABLE IF EXISTS `chat_message`;
 CREATE TABLE `chat_message` (
   `id` bigint NOT NULL AUTO_INCREMENT,
-  `requirement_id` bigint NOT NULL COMMENT '关联的定制需求ID',
+  `conversation_id` bigint DEFAULT NULL COMMENT '关联会话ID(新消息必填,旧消息为NULL)',
+  `requirement_id` bigint NOT NULL COMMENT '关联的定制需求ID(兼容旧数据,新消息可填0)',
   `sender_id` bigint NOT NULL COMMENT '发送者用户ID',
   `artisan_id` bigint DEFAULT NULL COMMENT '相关的匠人ID(对话独立隔离维度)',
   `type` varchar(16) NOT NULL DEFAULT 'text' COMMENT '消息类型: text-文本, image-图片, proposal-方案通知',
@@ -274,6 +292,7 @@ CREATE TABLE `chat_message` (
   `proposal_id` bigint DEFAULT NULL COMMENT '关联的方案ID(方案通知消息)',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
+  KEY `idx_conversation_id` (`conversation_id`),
   KEY `idx_requirement_id` (`requirement_id`),
   KEY `idx_sender_id` (`sender_id`),
   KEY `idx_artisan_id` (`artisan_id`)
@@ -316,6 +335,10 @@ CREATE TABLE `order_info` (
   `review_rating` int DEFAULT NULL COMMENT '订单评分',
   `review_content` varchar(1000) DEFAULT NULL COMMENT '订单评价内容',
   `reviewed_at` datetime DEFAULT NULL COMMENT '订单评价时间',
+  `receiver_name` varchar(50) NOT NULL COMMENT '收货人姓名',
+  `receiver_phone` varchar(20) NOT NULL COMMENT '收货人电话',
+  `shipping_address` varchar(255) NOT NULL COMMENT '收货地址',
+  `remark` varchar(500) DEFAULT NULL COMMENT '订单备注',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
   `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),

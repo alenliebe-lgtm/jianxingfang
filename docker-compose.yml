@@ -40,8 +40,12 @@ services:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-prod}
       DB_URL: ${DB_URL:-jdbc:mysql://mysql:3306/craftsman_db?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000}
+      UPLOAD_DIR: /opt/craftsman/uploads
+      UPLOAD_URL_PREFIX: /uploads
     ports:
       - "127.0.0.1:8080:8080"
+    volumes:
+      - ./uploads:/opt/craftsman/uploads
 
 volumes:
   mysql_data:

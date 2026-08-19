@@ -1,15 +1,24 @@
 <script setup>
 import { ref, watch, onMounted, onUnmounted, nextTick, reactive } from 'vue'
-import { getChatMessages, sendChatMessage, submitProposal, getProposals, acceptProposal, rejectProposal, markChatAsRead } from '../services/apiService.js'
+import {
+  getConversationMessages,
+  sendConversationMessage,
+  markConversationRead,
+  submitProposal,
+  getProposals,
+  acceptProposal,
+  rejectProposal,
+  uploadImage,
+} from '../services/apiService.js'
 
 const props = defineProps({
-  requestId: { type: String, default: undefined },
-  artisanId: { type: String, default: undefined },
+  conversationId: { type: String, required: true },
+  requirementId: { type: String, default: undefined },
   currentUser: { type: Object, required: true },
   targetUser: { type: Object, required: true },
 })
 
-const emit = defineEmits(['close'])
+const emit = defineEmits(['close', 'messages-read'])
 
 const messages = ref([])
 const inputText = ref('')
@@ -35,11 +44,10 @@ const proposalData = reactive({
 let pollingInterval = null
 let messageLoadSeq = 0
 let proposalLoadSeq = 0
+let lastMessageId = null
 
-const isCurrentConversation = (requestId, artisanId) => {
-  const reqMatched = String(props.requestId || '') === String(requestId || '')
-  const artisanMatched = String(props.artisanId || '') === String(artisanId || '')
-  return reqMatched && artisanMatched
+const isCurrentConversation = (conversationId) => {
+  return String(props.conversationId || '') === String(conversationId || '')
 }
 
 const resetConversationState = () => {
@@ -51,7 +59,7 @@ const resetConversationState = () => {
 const startPolling = () => {
   stopPolling()
   pollingInterval = setInterval(() => {
-    if (props.requestId) {
+    if (props.conversationId) {
       loadMessages(false)
       loadProposals(false)
     }
@@ -65,44 +73,51 @@ const stopPolling = () => {
   }
 }
 
-let lastMessageId = null
-
-// 加载聊天记录和方案
+// 加载聊天记录（首屏全量 / 轮询增量）
 const loadMessages = async (scrollToBottom = true) => {
-  const requestId = props.requestId
-  const artisanId = props.artisanId
-  if (!requestId) return
+  const conversationId = props.conversationId
+  if (!conversationId) return
 
   const seq = ++messageLoadSeq
   try {
-    const data = await getChatMessages(requestId, artisanId)
-    if (seq !== messageLoadSeq || !isCurrentConversation(requestId, artisanId)) return
-    
-    // 标记对方发送的消息为已读
-    const hasUnread = data.some(m => !isMe(m) && !m.isRead)
-    if (hasUnread) {
-       await markChatAsRead(requestId, artisanId).catch(e => console.error(e))
-       if (seq !== messageLoadSeq || !isCurrentConversation(requestId, artisanId)) return
-       data.forEach(m => {
-         if (!isMe(m)) m.isRead = true
-       })
+    // 轮询时用 afterId 增量；首屏全量
+    const afterId = (!scrollToBottom && lastMessageId) ? lastMessageId : null
+    const data = await getConversationMessages(conversationId, afterId)
+    if (seq !== messageLoadSeq || !isCurrentConversation(conversationId)) return
+
+    if (afterId && data.length > 0) {
+      // 增量 append：按 id 去重，避免并发拉取导致同一条消息重复插入
+      const existingIds = new Set(messages.value.map(m => String(m.id)))
+      const fresh = data.filter(m => !existingIds.has(String(m.id)))
+      if (fresh.length > 0) {
+        messages.value = [...messages.value, ...fresh]
+      }
+    } else if (!afterId) {
+      messages.value = data
     }
 
-    messages.value = data
-    
-    const otherMsg = data.find(m => m.senderId !== props.currentUser.id)
+    // 标记对方发送的消息为已读：基于已加载的全部消息判断，
+    // 否则增量轮询时 data 为空会导致首屏遗留的未读永远不再重试标记
+    const hasUnread = messages.value.some(m => !isMe(m) && !m.isRead)
+    if (hasUnread) {
+      await markConversationRead(conversationId).catch(e => console.error(e))
+      if (seq !== messageLoadSeq || !isCurrentConversation(conversationId)) return
+      messages.value.forEach(m => { if (!isMe(m)) m.isRead = true })
+      emit('messages-read')
+    }
+
+    const otherMsg = messages.value.find(m => !isMe(m))
     if (otherMsg && otherMsg.senderName) {
       chatPartner.name = otherMsg.senderName
       chatPartner.avatar = otherMsg.senderAvatar || `https://ui-avatars.com/api/?name=${encodeURIComponent(otherMsg.senderName)}&background=random`
     }
-    
-    if (data.length > 0) {
-      const currentLastMessage = data[data.length - 1]
-      // 只有首次加载或者发现新消息时，才执行滚动
+
+    if (messages.value.length > 0) {
+      const currentLastMessage = messages.value[messages.value.length - 1]
       if (scrollToBottom || currentLastMessage.id !== lastMessageId) {
-         lastMessageId = currentLastMessage.id
-         await nextTick()
-         messagesEndRef.value?.scrollIntoView({ behavior: 'smooth' })
+        lastMessageId = currentLastMessage.id
+        await nextTick()
+        messagesEndRef.value?.scrollIntoView({ behavior: 'smooth' })
       }
     }
   } catch (error) {
@@ -111,14 +126,15 @@ const loadMessages = async (scrollToBottom = true) => {
 }
 
 const loadProposals = async (showError = true) => {
-  const requestId = props.requestId
-  const artisanId = props.artisanId
-  if (!requestId) return
-
+  const requestId = props.requirementId
+  if (!requestId) {
+    proposals.value = []
+    return
+  }
   const seq = ++proposalLoadSeq
   try {
-    const data = await getProposals(requestId, artisanId)
-    if (seq !== proposalLoadSeq || !isCurrentConversation(requestId, artisanId)) return
+    const data = await getProposals(requestId)
+    if (seq !== proposalLoadSeq) return
     proposals.value = data
   } catch (error) {
     if (showError) console.error('获取方案列表失败', error)
@@ -126,7 +142,7 @@ const loadProposals = async (showError = true) => {
 }
 
 onMounted(() => {
-  if (props.requestId) {
+  if (props.conversationId) {
     resetConversationState()
     loadMessages()
     loadProposals()
@@ -138,8 +154,8 @@ onUnmounted(() => {
   stopPolling()
 })
 
-watch(() => [props.requestId, props.artisanId], ([newReqId]) => {
-  if (newReqId) {
+watch(() => [props.conversationId, props.requirementId], ([newConvId]) => {
+  if (newConvId) {
     resetConversationState()
     loadMessages()
     loadProposals()
@@ -160,25 +176,23 @@ const handleImageSelect = (e) => {
 }
 
 const handleSendMessage = async () => {
-  if ((!inputText.value.trim() && !selectedImage.value) || !props.requestId) return
+  if ((!inputText.value.trim() && !selectedImage.value) || !props.conversationId) return
   isLoading.value = true
   try {
+    // 图片和文字都可能存在，先依次发完再统一拉一次，
+    // 避免两次并发 loadMessages 用同一个 lastMessageId 导致消息重复
     if (selectedImage.value) {
-      const reader = new FileReader()
-      reader.onload = async (e) => {
-        const imageUrl = e.target?.result
-        await sendChatMessage(props.requestId, { type: 'image', imageUrl, artisanId: props.artisanId })
-        selectedImage.value = null
-        loadMessages()
-      }
-      reader.readAsDataURL(selectedImage.value)
+      const file = selectedImage.value
+      selectedImage.value = null
+      const data = await uploadImage(file)
+      await sendConversationMessage(props.conversationId, { type: 'image', imageUrl: data.url })
     }
     if (inputText.value.trim()) {
       const text = inputText.value
       inputText.value = ''
-      await sendChatMessage(props.requestId, { type: 'text', content: text, artisanId: props.artisanId })
-      loadMessages()
+      await sendConversationMessage(props.conversationId, { type: 'text', content: text })
     }
+    await loadMessages(false)
   } catch (error) {
     console.error('发送消息失败', error)
     alert(error.message || '发送消息失败')
@@ -195,13 +209,13 @@ const handleKeyDown = (e) => {
 }
 
 const handleSendProposal = async () => {
-  if (!props.requestId || !proposalData.title || !proposalData.price) {
-    if (!props.requestId) alert('缺少需求 ID，无法发送方案！请重新打开聊天窗口。');
+  if (!props.requirementId || !proposalData.title || !proposalData.price) {
+    if (!props.requirementId) alert('当前会话未关联定制需求，无法发送方案');
     return;
   }
   isLoading.value = true
   try {
-    await submitProposal(props.requestId, {
+    await submitProposal(props.requirementId, {
       title: proposalData.title,
       description: proposalData.description,
       price: Number(proposalData.price),
@@ -209,8 +223,10 @@ const handleSendProposal = async () => {
     })
     showProposalForm.value = false
     Object.assign(proposalData, { title: '', description: '', price: '', estimatedDays: '' })
-    loadMessages()
-    loadProposals()
+    // 先拉方案列表再拉消息：方案卡片要靠 findProposal 命中 proposals 才能渲染，
+    // 否则新方案消息会先以“发送了设计方案”的降级样式闪一下
+    await loadProposals()
+    await loadMessages(false)
   } catch (error) {
     alert(error.message || '提交方案失败')
   } finally {
@@ -225,16 +241,16 @@ const handleProposalAction = async (proposalId, action) => {
     } else {
       await rejectProposal(proposalId)
     }
-    loadMessages()
-    loadProposals()
+    await loadProposals()
+    await loadMessages(false)
   } catch (error) {
     alert(error.message || '操作失败')
   }
 }
 
-const findProposal = (proposalId) => proposals.value.find(p => p.id === proposalId)
+const findProposal = (proposalId) => proposals.value.find(p => String(p.id) === String(proposalId))
 
-const isMe = (msg) => msg.senderId === props.currentUser.id
+const isMe = (msg) => String(msg.senderId) === String(props.currentUser.id)
 
 const getImagePreview = () => selectedImage.value ? URL.createObjectURL(selectedImage.value) : ''
 </script>
@@ -286,8 +302,8 @@ const getImagePreview = () => selectedImage.value ? URL.createObjectURL(selected
 
     <!-- 消息列表 -->
     <div class="flex-1 overflow-y-auto p-6 space-y-6 bg-slate-50">
-      <div v-if="requestId" class="text-center text-xs text-gray-400 mb-4">
-        定制需求 #{{ requestId }} 的沟通记录
+      <div v-if="requirementId" class="text-center text-xs text-gray-400 mb-4">
+        定制需求 #{{ requirementId }} 的沟通记录
       </div>
       <div v-if="messages.length === 0" class="flex flex-col items-center justify-center h-40 text-gray-400">
         <svg class="w-12 h-12 mb-2 text-gray-200" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"></path></svg>

@@ -79,6 +79,18 @@ public class Order {
     @Column(name = "reviewed_at")
     private LocalDateTime reviewedAt;
 
+    @Column(name = "receiver_name", nullable = false, length = 50)
+    private String receiverName;
+
+    @Column(name = "receiver_phone", nullable = false, length = 20)
+    private String receiverPhone;
+
+    @Column(name = "shipping_address", nullable = false, length = 255)
+    private String shippingAddress;
+
+    @Column(name = "remark", length = 500)
+    private String remark;
+
     public static final String STATUS_PENDING_PAYMENT = "PENDING_PAYMENT";
     public static final String STATUS_PAID = "PAID";
     public static final String STATUS_SHIPPED = "SHIPPED";

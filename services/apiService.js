@@ -152,6 +152,8 @@ export const getProducts = async (params) => {
 
 /**
  * 鑾峰彇鍟嗗搧璇︽儏
+ * 注：对外暴露的公共 API，前端暂未调用（商品详情目前由 Marketplace 通过 props 传入）。
+ * 后端接口 GET /api/products/{id} 正常工作，不作为冗余删除。
  */
 export const getProductById = async (id) => {
     const res = await request(`/api/products/${id}`);
@@ -234,9 +236,10 @@ export const getOrders = async (params = {}) => {
 /**
  * 鍒涘缓璁㈠崟(浠庤喘鐗╄溅)
  */
-export const createOrder = async () => {
+export const createOrder = async (payload) => {
     const res = await request('/api/orders', {
         method: 'POST',
+        body: JSON.stringify(payload || {}),
     });
     return res.data;
 };
@@ -253,9 +256,10 @@ export const payOrder = async (orderId, paymentMethod = 'wechat') => {
 /**
  * 鍙戣揣(鍖犱汉)
  */
-export const shipOrder = async (orderId) => {
+export const shipOrder = async (orderId, logisticsInfo) => {
     await request(`/api/orders/${orderId}/ship`, {
         method: 'PUT',
+        body: JSON.stringify(logisticsInfo || {}),
     });
 };
 
@@ -368,6 +372,8 @@ export const updateCustomOrderStage = async (orderId, stage, subStatus) => {
 
 /**
  * 鍖犱汉/涔板绛剧讲鍒朵綔纭
+ * 注：对外暴露的公共 API，前端暂未对接（待实现能力）。
+ * 后端 PUT /api/custom/orders/{id}/sign 正常工作，不作为冗余删除。
  */
 export const signCustomOrder = async (orderId) => {
     const res = await request(`/api/custom/orders/${orderId}/sign`, {
@@ -381,6 +387,8 @@ export const signCustomOrder = async (orderId) => {
 
 /**
  * 鏇存柊瀹氬埗璁㈠崟鐗╂祦
+ * 注：对外暴露的公共 API，前端暂未对接（待实现能力）。
+ * 后端 PUT /api/custom/orders/{id}/logistics 正常工作，不作为冗余删除。
  */
 export const updateCustomOrderLogistics = async (orderId, logistics) => {
     const res = await request(`/api/custom/orders/${orderId}/logistics`, {
@@ -542,37 +550,44 @@ export const getMyProducts = async () => {
     return res.data || [];
 };
 
-// ============ 鑱婂ぉ娑堟伅 API ============
 
-/**
- * 鑾峰彇鑱婂ぉ鐨勪細璇濆垪琛?
- */
-export const getChatConversations = async (requirementId) => {
-    const res = await request(`/api/chat/${requirementId}/conversations`);
+// ============ 全局会话 API（生产环境消息模块） ============
+
+// 我的全局会话列表（含未读数、最后消息预览）
+export const getConversations = async () => {
+    const res = await request('/api/chat/conversations');
     if (res.code !== 200) {
-        throw new Error(res.message || '鑾峰彇浼氳瘽鍒楄〃澶辫触');
+        throw new Error(res.message || '获取会话列表失败');
     }
     return res.data || [];
 };
 
-/**
- * 鑾峰彇鑱婂ぉ璁板綍
- */
-export const getChatMessages = async (requirementId, artisanId) => {
-    let url = `/api/chat/${requirementId}/messages`;
-    if (artisanId) url += `?artisanId=${artisanId}`;
+// 全局未读消息总数（导航红点）
+export const getUnreadTotal = async () => {
+    const res = await request('/api/chat/unread-total');
+    if (res.code !== 200) {
+        throw new Error(res.message || '获取未读数失败');
+    }
+    return res.data || 0;
+};
+
+// 获取会话消息（首屏最近N条 / 增量 afterId）
+export const getConversationMessages = async (conversationId, afterId) => {
+    let url = `/api/chat/conversations/${conversationId}/messages`;
+    // 用显式判空，避免 afterId=0 被 falsy 判掉而误走首屏逻辑
+    if (afterId !== null && afterId !== undefined && afterId !== '') {
+        url += `?afterId=${afterId}`;
+    }
     const res = await request(url);
     if (res.code !== 200) {
-        throw new Error(res.message || '鑾峰彇鑱婂ぉ璁板綍澶辫触');
+        throw new Error(res.message || '获取消息失败');
     }
     return res.data || [];
 };
 
-/**
- * 鍙戦€佽亰澶╂秷鎭?
- */
-export const sendChatMessage = async (requirementId, data) => {
-    const res = await request(`/api/chat/${requirementId}/messages`, {
+// 发送会话消息
+export const sendConversationMessage = async (conversationId, data) => {
+    const res = await request(`/api/chat/conversations/${conversationId}/messages`, {
         method: 'POST',
         body: JSON.stringify(data),
     });
@@ -582,19 +597,48 @@ export const sendChatMessage = async (requirementId, data) => {
     return res.data;
 };
 
-/**
- * 鏍囪鑱婂ぉ璁板綍涓哄凡璇?
- */
-export const markChatAsRead = async (requirementId, artisanId) => {
-    let url = `/api/chat/${requirementId}/read`;
-    if (artisanId) url += `?artisanId=${artisanId}`;
-    const res = await request(url, {
+// 标记会话已读
+export const markConversationRead = async (conversationId) => {
+    const res = await request(`/api/chat/conversations/${conversationId}/read`, {
         method: 'PUT',
     });
     if (res.code !== 200) {
-        throw new Error(res.message || '鏍囪宸茶澶辫触');
+        throw new Error(res.message || '标记已读失败');
     }
     return res;
+};
+
+// 获取或创建会话（按需求进入聊天时调用）
+export const getOrCreateConversation = async ({ artisanId, requirementId, consumerId } = {}) => {
+    const res = await request('/api/chat/conversations', {
+        method: 'POST',
+        body: JSON.stringify({ artisanId, requirementId, consumerId }),
+    });
+    if (res.code !== 200 || !res.data) {
+        throw new Error(res.message || '创建会话失败');
+    }
+    return res.data;
+};
+
+// 上传图片（multipart/form-data），返回 { url }
+export const uploadImage = async (file) => {
+    const token = getToken();
+    const formData = new FormData();
+    formData.append('file', file);
+    const response = await fetch(`${API_BASE_URL}/api/upload/image`, {
+        method: 'POST',
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+        body: formData,
+    });
+    if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        throw new Error(errorData.message || `上传失败: ${response.status}`);
+    }
+    const result = await response.json();
+    if (result && result.code !== 200) {
+        throw new Error(result.message || '上传失败');
+    }
+    return result.data;
 };
 
 // ============ 璁捐鏂规 API ============
@@ -722,12 +766,15 @@ export default {
     updateProductStatus,
     createProduct,
     getMyProducts,
-    getChatConversations,
-    getChatMessages,
-    sendChatMessage,
+    getConversations,
+    getUnreadTotal,
+    getConversationMessages,
+    sendConversationMessage,
+    markConversationRead,
+    getOrCreateConversation,
+    uploadImage,
     submitProposal,
     getProposals,
     acceptProposal,
     rejectProposal,
-    markChatAsRead,
 };

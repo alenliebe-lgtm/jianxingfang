@@ -28,6 +28,9 @@ debug.txt
 .env.*
 !.env.example
 
+# 运行时上传的图片（后端写入，不应入版本库）
+uploads/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

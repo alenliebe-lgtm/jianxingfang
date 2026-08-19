@@ -1,9 +1,12 @@
 package com.craftsman.controller;
 
 import com.craftsman.dto.ApiResponse;
+import com.craftsman.dto.order.CreateOrderRequest;
+import com.craftsman.dto.order.ShipOrderRequest;
 import com.craftsman.entity.User;
 import com.craftsman.repository.UserRepository;
 import com.craftsman.service.OrderService;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.core.userdetails.UserDetails;
@@ -43,10 +46,12 @@ public class OrderController {
     }
 
     @PostMapping
-    public ApiResponse<List<OrderService.OrderDTO>> createOrder(@AuthenticationPrincipal UserDetails userDetails) {
+    public ApiResponse<List<OrderService.OrderDTO>> createOrder(
+            @AuthenticationPrincipal UserDetails userDetails,
+            @Valid @RequestBody CreateOrderRequest request) {
         try {
             Long userId = getCurrentUserId(userDetails);
-            List<OrderService.OrderDTO> orders = orderService.createOrder(userId);
+            List<OrderService.OrderDTO> orders = orderService.createOrder(userId, request);
             return ApiResponse.success("Orders created", orders);
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
@@ -70,10 +75,12 @@ public class OrderController {
     @PutMapping("/{id}/ship")
     public ApiResponse<String> shipOrder(
             @PathVariable Long id,
+            @Valid @RequestBody ShipOrderRequest request,
             @AuthenticationPrincipal UserDetails userDetails) {
         try {
             User user = getCurrentUser(userDetails);
-            orderService.shipOrder(id, user.getId(), user.getRoleName());
+            orderService.shipOrder(id, user.getId(), user.getRoleName(),
+                    request.getLogisticsCompany(), request.getTrackingNo());
             return ApiResponse.success("Order shipped");
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());

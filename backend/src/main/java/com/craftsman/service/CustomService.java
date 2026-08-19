@@ -288,6 +288,7 @@ public class CustomService {
                 .budgetMax(req.getBudgetMax() != null ? req.getBudgetMax().toString() : "0")
                 .deadline(req.getExpectedDeadline() != null ? req.getExpectedDeadline().toString() : "")
                 .status(mapStatus(req.getStatus()))
+                .assignedArtisanId(req.getAssignedArtisanId() != null ? req.getAssignedArtisanId().toString() : null)
                 .visitorInfo(visitorInfo)
                 .createdAt(req.getCreatedAt() != null
                         ? req.getCreatedAt().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -337,6 +338,7 @@ public class CustomService {
         private String budgetMax;
         private String deadline;
         private String status;
+        private String assignedArtisanId;
         private VisitorInfo visitorInfo;
         private Long createdAt;
     }

@@ -26,6 +26,12 @@ public class ChatMessage {
     private Long id;
 
     /**
+     * 关联的会话ID（新消息必填，旧消息为 null 兼容）
+     */
+    @Column(name = "conversation_id")
+    private Long conversationId;
+
+    /**
      * 关联的定制需求ID
      */
     @Column(name = "requirement_id", nullable = false)

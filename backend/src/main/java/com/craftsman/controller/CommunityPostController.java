@@ -30,8 +30,14 @@ public class CommunityPostController {
 
     @GetMapping
     public ApiResponse<List<CommunityPostService.CommunityPostDTO>> getPosts(
-            @RequestParam(required = false) Long artisanId) {
-        return ApiResponse.success(communityPostService.getPosts(artisanId));
+            @RequestParam(required = false) Long artisanId,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        try {
+            Long userId = getCurrentUser(userDetails).getId();
+            return ApiResponse.success(communityPostService.getPosts(artisanId, userId));
+        } catch (Exception e) {
+            return ApiResponse.error(e.getMessage());
+        }
     }
 
     @PostMapping
@@ -69,6 +75,22 @@ public class CommunityPostController {
             User user = getCurrentUser(userDetails);
             communityPostService.deletePost(id, user.getId(), user.getRoleName());
             return ApiResponse.success("Post deleted");
+        } catch (Exception e) {
+            return ApiResponse.error(e.getMessage());
+        }
+    }
+
+    /**
+     * 点赞/取消点赞帖子（toggle）。返回 true=已点赞，false=已取消
+     * POST /api/posts/{id}/like
+     */
+    @PostMapping("/{id}/like")
+    public ApiResponse<Boolean> likePost(
+            @PathVariable Long id,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        try {
+            User user = getCurrentUser(userDetails);
+            return ApiResponse.success(communityPostService.toggleLike(id, user.getId()));
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }

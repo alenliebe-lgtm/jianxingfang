@@ -442,6 +442,55 @@ export const deleteCommunityPost = async (postId) => {
     }
 };
 
+/**
+ * 点赞/取消点赞社区帖子（toggle），返回 true=已点赞，false=已取消
+ */
+export const likePost = async (postId) => {
+    const res = await request(`/api/posts/${postId}/like`, {
+        method: 'POST',
+    });
+    if (res.code !== 200) {
+        throw new Error(res.message || '点赞操作失败');
+    }
+    return res.data === true;
+};
+
+/**
+ * 拉黑用户
+ */
+export const blockUser = async (userId) => {
+    const res = await request(`/api/users/${userId}/block`, {
+        method: 'POST',
+    });
+    if (res.code !== 200) {
+        throw new Error(res.message || '拉黑失败');
+    }
+    return res.data === true;
+};
+
+/**
+ * 取消拉黑用户
+ */
+export const unblockUser = async (userId) => {
+    const res = await request(`/api/users/${userId}/block`, {
+        method: 'DELETE',
+    });
+    if (res.code !== 200) {
+        throw new Error(res.message || '取消拉黑失败');
+    }
+};
+
+/**
+ * 获取我拉黑的所有用户 ID
+ */
+export const getBlockedUsers = async () => {
+    const res = await request('/api/users/blocked');
+    if (res.code !== 200) {
+        throw new Error(res.message || '获取拉黑列表失败');
+    }
+    return Array.isArray(res.data) ? res.data : [];
+};
+
 // ========== 鐢ㄦ埛妯″潡 ==========
 
 /**
@@ -755,6 +804,10 @@ export default {
     publishCommunityPost,
     updateCommunityPost,
     deleteCommunityPost,
+    likePost,
+    blockUser,
+    unblockUser,
+    getBlockedUsers,
     getPopularArtisans,
     getAdminStats,
     getUsers,

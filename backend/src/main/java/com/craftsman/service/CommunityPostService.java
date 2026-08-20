@@ -1,8 +1,12 @@
 package com.craftsman.service;
 
 import com.craftsman.entity.CommunityPost;
+import com.craftsman.entity.PostLike;
 import com.craftsman.entity.User;
+import com.craftsman.entity.UserBlock;
 import com.craftsman.repository.CommunityPostRepository;
+import com.craftsman.repository.PostLikeRepository;
+import com.craftsman.repository.UserBlockRepository;
 import com.craftsman.repository.UserRepository;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -25,22 +29,93 @@ import java.util.Map;
 public class CommunityPostService {
 
     private final CommunityPostRepository communityPostRepository;
+    private final PostLikeRepository postLikeRepository;
+    private final UserBlockRepository userBlockRepository;
     private final UserRepository userRepository;
     private final ObjectMapper objectMapper;
 
-    public List<CommunityPostDTO> getPosts(Long artisanId) {
+    /**
+     * 获取社区帖子列表
+     *
+     * @param artisanId   匿名时查全部；非匿名时只查该匠人
+     * @param currentUserId 当前用户 ID，用于过滤其拉黑的匠人帖子；null 表示不过滤
+     */
+    public List<CommunityPostDTO> getPosts(Long artisanId, Long currentUserId) {
         List<CommunityPost> posts = artisanId != null
                 ? communityPostRepository.findByArtisanIdAndIsDeletedOrderByCreatedAtDesc(artisanId, 0)
                 : communityPostRepository.findByIsDeletedOrderByCreatedAtDesc(0);
 
+        // 预取当前用户的拉黑列表与点赞记录（final 供下游 lambda 使用）
+        final java.util.Set<Long> blockedSet;
+        final java.util.Set<String> likedIds;
+        if (currentUserId != null) {
+            List<Long> blockedIds = userBlockRepository.findBlockedIdByBlockerId(currentUserId);
+            blockedSet = blockedIds.isEmpty() ? java.util.Set.of() : new java.util.HashSet<>(blockedIds);
+            likedIds = getLikedPostIds(currentUserId);
+        } else {
+            blockedSet = java.util.Set.of();
+            likedIds = java.util.Set.of();
+        }
+
+        // 过滤当前用户拉黑的匠人帖子
+        List<CommunityPost> filteredPosts = posts.stream()
+                .filter(p -> !blockedSet.contains(p.getArtisanId()))
+                .toList();
+
         Map<Long, User> artisanMap = userRepository.findAllById(
-                posts.stream().map(CommunityPost::getArtisanId).distinct().toList())
+                filteredPosts.stream().map(CommunityPost::getArtisanId).distinct().toList())
                 .stream()
                 .collect(java.util.stream.Collectors.toMap(User::getId, user -> user));
 
-        return posts.stream()
-                .map(post -> toDTO(post, artisanMap.get(post.getArtisanId())))
+        return filteredPosts.stream()
+                .map(post -> toDTO(post,
+                        artisanMap.get(post.getArtisanId()),
+                        likedIds.contains(post.getId().toString()),
+                        blockedSet.contains(post.getArtisanId())))
                 .toList();
+    }
+
+    /**
+     * 点赞帖子（已点赞则取消，即 toggle）
+     */
+    @Transactional
+    public boolean toggleLike(Long postId, Long userId) {
+        CommunityPost post = getPostOrThrow(postId);
+        PostLike existing = postLikeRepository.findByPostIdAndUserId(postId, userId);
+        if (existing != null) {
+            postLikeRepository.deleteByPostIdAndUserId(postId, userId);
+            int next = Math.max(0, (post.getLikesCount() == null ? 0 : post.getLikesCount()) - 1);
+            post.setLikesCount(next);
+            communityPostRepository.save(post);
+            return false;
+        }
+        postLikeRepository.save(PostLike.builder().postId(postId).userId(userId).build());
+        int next = (post.getLikesCount() == null ? 0 : post.getLikesCount()) + 1;
+        post.setLikesCount(next);
+        communityPostRepository.save(post);
+        return true;
+    }
+
+    /**
+     * 当前用户是否已点赞该帖子
+     */
+    public boolean isLiked(Long postId, Long userId) {
+        if (userId == null) {
+            return false;
+        }
+        return postLikeRepository.findByPostIdAndUserId(postId, userId) != null;
+    }
+
+    /**
+     * 当前用户点赞过的所有帖子 ID（用于批量标记得分状态）
+     */
+    public java.util.Set<String> getLikedPostIds(Long userId) {
+        if (userId == null) {
+            return java.util.Set.of();
+        }
+        return postLikeRepository.findPostIdByUserId(userId).stream()
+                .map(String::valueOf)
+                .collect(java.util.stream.Collectors.toSet());
     }
 
     @Transactional
@@ -122,6 +197,10 @@ public class CommunityPostService {
     }
 
     private CommunityPostDTO toDTO(CommunityPost post, User artisan) {
+        return toDTO(post, artisan, false, false);
+    }
+
+    private CommunityPostDTO toDTO(CommunityPost post, User artisan, boolean liked, boolean artisanBlocked) {
         return CommunityPostDTO.builder()
                 .id(post.getId().toString())
                 .artisanId(post.getArtisanId().toString())
@@ -135,6 +214,8 @@ public class CommunityPostService {
                 .price(post.getPrice())
                 .likes(post.getLikesCount())
                 .comments(post.getCommentsCount())
+                .liked(liked)
+                .artisanBlocked(artisanBlocked)
                 .createdAt(toEpoch(post.getCreatedAt()))
                 .build();
     }
@@ -248,6 +329,8 @@ public class CommunityPostService {
         private BigDecimal price;
         private Integer likes;
         private Integer comments;
+        private Boolean liked;
+        private Boolean artisanBlocked;
         private Long createdAt;
     }
 }

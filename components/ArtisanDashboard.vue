@@ -10,6 +10,10 @@ import {
   publishCommunityPost,
   updateCommunityPost,
   deleteCommunityPost,
+  likePost,
+  blockUser,
+  unblockUser,
+  getBlockedUsers,
 } from '../services/apiService.js'
 
 const props = defineProps({
@@ -29,6 +33,10 @@ const communityLoading = ref(false)
 const publishingPost = ref(false)
 const showPublishForm = ref(false)
 const editingPostId = ref(null)
+// 社区视图：'mine' 我的帖子 / 'all' 全部帖子
+const communityView = ref('mine')
+// 当前用户拉黑的用户 ID 集合（用于 UI 状态与二次确认）
+const blockedSet = ref(new Set())
 
 const newProduct = reactive({
   name: '',
@@ -149,13 +157,27 @@ const handleCreateProduct = async () => {
 const loadCommunityPosts = async () => {
   communityLoading.value = true
   try {
-    communityPosts.value = await getCommunityPosts({ artisanId: props.user?.id }) || []
+    // 先加载拉黑列表，后端会据此过滤；前端再同步 UI 状态
+    try {
+      const blocked = await getBlockedUsers()
+      blockedSet.value = new Set((blocked || []).map(String))
+    } catch (e) {
+      blockedSet.value = new Set()
+    }
+    const artisanId = communityView.value === 'mine' ? props.user?.id : null
+    communityPosts.value = await getCommunityPosts({ artisanId }) || []
   } catch (error) {
     console.error('获取社区帖子失败', error)
     communityPosts.value = []
   } finally {
     communityLoading.value = false
   }
+}
+
+const switchCommunityView = (view) => {
+  if (communityView.value === view) return
+  communityView.value = view
+  loadCommunityPosts()
 }
 
 const resetPostForm = () => {
@@ -259,6 +281,43 @@ const handleDeletePost = async (post) => {
   } catch (error) {
     console.error('删除内容失败', error)
     alert(error.message || '删除内容失败')
+  }
+}
+
+const handleLikePost = async (post) => {
+  try {
+    const liked = await likePost(post.id)
+    // 乐观更新：本地计数先变化，避免等待刷新
+    post.likes = Math.max(0, (post.likes || 0) + (liked ? 1 : -1))
+    post.liked = liked
+  } catch (error) {
+    console.error('点赞操作失败', error)
+    alert(error.message || '点赞操作失败')
+  }
+}
+
+const handleBlockPost = async (post) => {
+  const artisanId = post.artisanId
+  if (!artisanId) return
+  const isBlocked = blockedSet.value.has(String(artisanId))
+  const action = isBlocked ? '取消拉黑' : '拉黑'
+  if (!window.confirm(`确认${action}该作者（${post.artisanName || '未知'}）？`)) {
+    return
+  }
+  try {
+    if (isBlocked) {
+      await unblockUser(artisanId)
+      blockedSet.value.delete(String(artisanId))
+      alert('已取消拉黑')
+    } else {
+      await blockUser(artisanId)
+      blockedSet.value.add(String(artisanId))
+      alert('已拉黑，该作者的帖子将不再显示')
+    }
+    await loadCommunityPosts()
+  } catch (error) {
+    console.error('拉黑操作失败', error)
+    alert(error.message || '拉黑操作失败')
   }
 }
 
@@ -503,8 +562,20 @@ watch(activeTab, async (tab) => {
       </div>
 
       <div class="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-        <div class="flex justify-between items-center mb-4">
-          <h3 class="font-bold text-gray-800">我的社区内容</h3>
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h3 class="font-bold text-gray-800">社区内容</h3>
+            <div class="flex items-center mt-1 rounded-lg bg-gray-100 p-0.5 text-sm">
+              <button @click="switchCommunityView('mine')"
+                :class="['px-3 py-1 rounded-md font-medium transition-colors', communityView === 'mine' ? 'bg-white text-artisan-600 shadow-sm' : 'text-gray-500 hover:text-gray-700']">
+                我的
+              </button>
+              <button @click="switchCommunityView('all')"
+                :class="['px-3 py-1 rounded-md font-medium transition-colors', communityView === 'all' ? 'bg-white text-artisan-600 shadow-sm' : 'text-gray-500 hover:text-gray-700']">
+                全部
+              </button>
+            </div>
+          </div>
           <span class="text-sm text-gray-400">{{ communityPosts.length }} 条</span>
         </div>
 
@@ -543,9 +614,25 @@ watch(activeTab, async (tab) => {
               </div>
             </div>
 
-            <div class="px-5 py-3 border-t border-gray-100 bg-white/70 flex justify-between text-xs text-gray-500">
-              <span>作者：{{ post.artisanName }}</span>
-              <span>点赞 {{ post.likes || 0 }} · 评论 {{ post.comments || 0 }}</span>
+            <div class="px-5 py-3 border-t border-gray-100 bg-white/70 flex items-center justify-between gap-3">
+              <span class="text-xs text-gray-500">作者：{{ post.artisanName }}</span>
+              <div class="flex items-center gap-3">
+                <button @click="handleLikePost(post)"
+                  :class="['flex items-center gap-1 text-xs px-2.5 py-1 rounded-full border transition-colors', post.liked ? 'bg-rose-50 border-rose-200 text-rose-600' : 'border-gray-200 text-gray-500 hover:text-rose-600 hover:border-rose-200']">
+                  <svg class="w-3.5 h-3.5" :class="post.liked ? 'fill-current' : 'fill-none'" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z"></path>
+                  </svg>
+                  <span>{{ post.likes || 0 }}</span>
+                </button>
+                <button v-if="post.artisanId !== props.user?.id" @click="handleBlockPost(post)"
+                  :class="['flex items-center gap-1 text-xs px-2.5 py-1 rounded-full border transition-colors', post.artisanBlocked ? 'bg-gray-100 border-gray-300 text-gray-500' : 'border-gray-200 text-gray-500 hover:text-red-600 hover:border-red-200']">
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"></path>
+                  </svg>
+                  <span>{{ post.artisanBlocked ? '已拉黑' : '拉黑' }}</span>
+                </button>
+                <span class="text-xs text-gray-400">评论 {{ post.comments || 0 }}</span>
+              </div>
             </div>
           </article>
         </div>

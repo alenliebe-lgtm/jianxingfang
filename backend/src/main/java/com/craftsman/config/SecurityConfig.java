@@ -97,6 +97,12 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/posts").hasRole("ARTISAN")
                         .requestMatchers(HttpMethod.PUT, "/api/posts/*").hasRole("ARTISAN")
                         .requestMatchers(HttpMethod.DELETE, "/api/posts/*").hasRole("ARTISAN")
+                        // 帖子点赞（消费者和匠人均可）
+                        .requestMatchers(HttpMethod.POST, "/api/posts/*/like").hasAnyRole("CONSUMER", "ARTISAN")
+                        // 用户拉黑（消费者和匠人均可）
+                        .requestMatchers(HttpMethod.POST, "/api/users/*/block").hasAnyRole("CONSUMER", "ARTISAN")
+                        .requestMatchers(HttpMethod.DELETE, "/api/users/*/block").hasAnyRole("CONSUMER", "ARTISAN")
+                        .requestMatchers(HttpMethod.GET, "/api/users/blocked").hasAnyRole("CONSUMER", "ARTISAN")
                         .requestMatchers("/api/artisan/**").hasRole("ARTISAN")
 
                         // ========== 消费者接口 ==========

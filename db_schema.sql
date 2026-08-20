@@ -387,6 +387,32 @@ CREATE TABLE `community_post` (
   KEY `idx_is_deleted` (`is_deleted`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='社区动态表';
 
+-- 帖子点赞表 (Post Like)
+DROP TABLE IF EXISTS `post_like`;
+CREATE TABLE `post_like` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `post_id` bigint NOT NULL COMMENT '帖子ID',
+  `user_id` bigint NOT NULL COMMENT '点赞用户ID',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_post_user` (`post_id`, `user_id`),
+  KEY `idx_post_id` (`post_id`),
+  KEY `idx_user_id` (`user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='帖子点赞表';
+
+-- 用户拉黑表 (User Block)
+DROP TABLE IF EXISTS `user_block`;
+CREATE TABLE `user_block` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `blocker_id` bigint NOT NULL COMMENT '拉黑方用户ID',
+  `blocked_id` bigint NOT NULL COMMENT '被拉黑方用户ID',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_block_pair` (`blocker_id`, `blocked_id`),
+  KEY `idx_blocker_id` (`blocker_id`),
+  KEY `idx_blocked_id` (`blocked_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='用户拉黑表';
+
 -- 帖子评论表 (Post Comment)
 DROP TABLE IF EXISTS `post_comment`;
 CREATE TABLE `post_comment` (
